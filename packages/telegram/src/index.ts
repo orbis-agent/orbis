@@ -135,12 +135,84 @@ bot.on("message:text", async (ctx) => {
 
 bot.on("message:voice", async (ctx) => {
     const userId = `tg_${ctx.from.id}`;
+    const VOICE_SERVER_URL = process.env.VOICE_SERVER_URL || "http://localhost:3001";
 
     await ctx.replyWithChatAction("typing");
-    await ctx.reply("Voice messages coming soon! For now, please type your message.");
 
-    // TODO: Download voice file → STT → Core agent → TTS → Send voice note
-    // This requires the voice package's STT/TTS adapters
+    try {
+        // 1. Download voice file from Telegram
+        const file = await ctx.getFile();
+        const fileUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${file.file_path}`;
+        const audioResponse = await fetch(fileUrl);
+        if (!audioResponse.ok) {
+            await ctx.reply("Could not download voice message. Please try again.");
+            return;
+        }
+        const audioBuffer = Buffer.from(await audioResponse.arrayBuffer());
+
+        // 2. Transcribe via voice server STT endpoint
+        const sttResponse = await fetch(`${VOICE_SERVER_URL}/stt`, {
+            method: "POST",
+            headers: { "Content-Type": "audio/ogg" },
+            body: audioBuffer,
+        });
+
+        let transcript: string;
+        if (sttResponse.ok) {
+            const sttData: any = await sttResponse.json();
+            transcript = sttData.text || "";
+        } else {
+            await ctx.reply(
+                "Voice transcription is not available. " +
+                "Please type your message or ensure the voice server is running.",
+            );
+            return;
+        }
+
+        if (!transcript.trim()) {
+            await ctx.reply("I couldn't understand the voice message. Could you try again or type it out?");
+            return;
+        }
+
+        // Show the transcription
+        await ctx.reply(`Heard: "${transcript}"`);
+        await ctx.replyWithChatAction("typing");
+
+        // 3. Ensure session exists
+        let sessionId = (ctx as any).session.sessionId;
+        if (!sessionId) {
+            const res = await fetch(`${CORE_API_URL}/api/sessions`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ userId, channel: "telegram" }),
+            });
+            const data: any = await res.json();
+            sessionId = data.id;
+            (ctx as any).session.sessionId = sessionId;
+        }
+
+        // 4. Send transcribed text to core agent
+        const res = await fetch(`${CORE_API_URL}/api/sessions/${sessionId}/messages`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ userId, content: transcript }),
+        });
+        const data: any = await res.json();
+
+        // 5. Reply with text
+        const response = data.response || "No response";
+        if (response.length <= 4096) {
+            await ctx.reply(response);
+        } else {
+            const chunks = splitMessage(response, 4096);
+            for (const chunk of chunks) {
+                await ctx.reply(chunk);
+            }
+        }
+    } catch (err) {
+        console.error("[TELEGRAM] Voice error:", (err as Error).message);
+        await ctx.reply("An error occurred processing your voice message. Please try again or type your message.");
+    }
 });
 
 // ─── Helpers ────────────────────────────────────────────

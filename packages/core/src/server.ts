@@ -5,11 +5,15 @@
  * WebSocket for real-time streaming (used by voice + web packages).
  * Scheduler heartbeat for cron tasks and reminders.
  * JWT authentication for all API routes.
+ * Plugin auto-discovery from the plugins/ directory.
+ * CORS, rate limiting, and graceful shutdown.
  */
 
 import express from "express";
 import { WebSocketServer, WebSocket } from "ws";
 import { createServer as createHttpServer } from "http";
+import { readdirSync, existsSync } from "fs";
+import { resolve, join } from "path";
 import { OrbisAgent } from "./agent/agent.js";
 import { PluginManager } from "./tools/plugin-manager.js";
 import { MemoryManager } from "./memory/memory-manager.js";
@@ -22,8 +26,110 @@ import type { ProviderName, SessionChannel, OrbisEvent } from "@orbis/shared";
 
 const PORT = parseInt(process.env.PORT || "3000", 10);
 
-export function createServer() {
+// ─── CORS Middleware ────────────────────────────────────
+
+function cors(req: express.Request, res: express.Response, next: express.NextFunction): void {
+    const origin = req.headers.origin || "*";
+    const allowedOrigins = process.env.CORS_ORIGINS?.split(",") || ["*"];
+    const isAllowed = allowedOrigins.includes("*") || allowedOrigins.includes(origin);
+
+    if (isAllowed) {
+        res.header("Access-Control-Allow-Origin", origin);
+    }
+    res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+    res.header("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.header("Access-Control-Max-Age", "86400");
+
+    if (req.method === "OPTIONS") {
+        res.status(204).end();
+        return;
+    }
+    next();
+}
+
+// ─── Rate Limiting ──────────────────────────────────────
+
+const rateLimitStore = new Map<string, { count: number; resetAt: number }>();
+const RATE_LIMIT_WINDOW = 60_000; // 1 minute
+const RATE_LIMIT_MAX = parseInt(process.env.RATE_LIMIT_MAX || "60", 10);
+
+function rateLimit(req: express.Request, res: express.Response, next: express.NextFunction): void {
+    const key = (req as AuthenticatedRequest).userId || req.ip || "unknown";
+    const now = Date.now();
+
+    let entry = rateLimitStore.get(key);
+    if (!entry || now > entry.resetAt) {
+        entry = { count: 0, resetAt: now + RATE_LIMIT_WINDOW };
+        rateLimitStore.set(key, entry);
+    }
+
+    entry.count++;
+    res.header("X-RateLimit-Limit", String(RATE_LIMIT_MAX));
+    res.header("X-RateLimit-Remaining", String(Math.max(0, RATE_LIMIT_MAX - entry.count)));
+
+    if (entry.count > RATE_LIMIT_MAX) {
+        res.status(429).json({ error: "Too many requests. Try again later." });
+        return;
+    }
+    next();
+}
+
+// Cleanup stale entries every 5 minutes
+setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of rateLimitStore) {
+        if (now > entry.resetAt) rateLimitStore.delete(key);
+    }
+}, 300_000);
+
+// ─── Plugin Auto-Discovery ─────────────────────────────
+
+async function loadPlugins(plugins: PluginManager, scheduler: Scheduler): Promise<void> {
+    // Find the plugins directory relative to the core package
+    const coreDir = resolve(import.meta.url.replace("file://", ""), "../../..");
+    const pluginsDir = resolve(coreDir, "../../plugins");
+
+    if (!existsSync(pluginsDir)) {
+        console.warn(`[PLUGINS] Plugins directory not found: ${pluginsDir}`);
+        return;
+    }
+
+    const dirs = readdirSync(pluginsDir, { withFileTypes: true })
+        .filter(d => d.isDirectory() && d.name.startsWith("plugin-") && d.name !== "plugin-template")
+        .map(d => d.name);
+
+    for (const dir of dirs) {
+        const entryPoint = join(pluginsDir, dir, "dist", "index.js");
+        const srcEntry = join(pluginsDir, dir, "src", "index.ts");
+
+        // Prefer compiled dist, fall back to src for dev mode
+        const modulePath = existsSync(entryPoint) ? entryPoint : srcEntry;
+        if (!existsSync(modulePath)) {
+            console.warn(`[PLUGINS] No entry found for ${dir}, skipping`);
+            continue;
+        }
+
+        try {
+            const mod = await import(modulePath);
+            const plugin = mod.default || mod;
+
+            // Pass scheduler to scheduler plugin
+            if (plugin.name === "scheduler" && plugin.initialize) {
+                await plugin.initialize({ scheduler });
+            }
+
+            await plugins.register(plugin);
+        } catch (err) {
+            console.error(`[PLUGINS] Failed to load ${dir}:`, (err as Error).message);
+        }
+    }
+}
+
+// ─── Server ─────────────────────────────────────────────
+
+export async function createServer() {
     const app = express();
+    app.use(cors);
     app.use(express.json({ limit: "5mb" }));
 
     // Initialize components
@@ -32,9 +138,13 @@ export function createServer() {
     );
     const memory = new MemoryManager(db);
     const plugins = new PluginManager();
-    const agent = new OrbisAgent(provider, memory, plugins, db);
     const scheduler = new Scheduler(db);
     const auth = new AuthService(db);
+
+    // Auto-discover and load plugins
+    await loadPlugins(plugins, scheduler);
+
+    const agent = new OrbisAgent(provider, memory, plugins, db);
 
     // Set up scheduler handlers
     scheduler.onTask(async (task) => {
@@ -51,7 +161,6 @@ export function createServer() {
 
     scheduler.onReminder(async (reminder) => {
         console.log(`[SCHEDULER] Reminder for ${reminder.userId}: ${reminder.message}`);
-        // Insert a notification for the user
         await db.query(
             `INSERT INTO notifications (user_id, category, type, title, body, severity)
              VALUES ($1, 'agent', 'reminder', 'Reminder', $2, 'info')`,
@@ -59,7 +168,6 @@ export function createServer() {
         );
     });
 
-    // Start the scheduler heartbeat
     scheduler.start();
 
     // HTTP server + WebSocket
@@ -116,7 +224,7 @@ export function createServer() {
 
     // ─── Auth Routes (public) ───────────────────────────
 
-    app.post("/api/auth/register", async (req, res) => {
+    app.post("/api/auth/register", rateLimit, async (req, res) => {
         try {
             const { email, password, name } = req.body;
             if (!email || !password) {
@@ -136,7 +244,7 @@ export function createServer() {
         }
     });
 
-    app.post("/api/auth/login", async (req, res) => {
+    app.post("/api/auth/login", rateLimit, async (req, res) => {
         try {
             const { email, password } = req.body;
             if (!email || !password) {
@@ -150,7 +258,7 @@ export function createServer() {
         }
     });
 
-    app.post("/api/auth/refresh", async (req, res) => {
+    app.post("/api/auth/refresh", rateLimit, async (req, res) => {
         try {
             const { refreshToken } = req.body;
             if (!refreshToken) {
@@ -188,14 +296,31 @@ export function createServer() {
 
     // ─── Health (public) ────────────────────────────────
 
-    app.get("/health", (_req, res) => {
-        res.json({ status: "ok", version: "0.1.0" });
+    app.get("/health", async (_req, res) => {
+        let dbOk = false;
+        try {
+            await db.query("SELECT 1");
+            dbOk = true;
+        } catch { /* db down */ }
+
+        const status = dbOk ? "ok" : "degraded";
+        const code = dbOk ? 200 : 503;
+
+        res.status(code).json({
+            status,
+            version: "0.2.0",
+            provider: provider.name,
+            model: provider.model,
+            plugins: plugins.listTools().length,
+            scheduler: "active",
+            database: dbOk ? "connected" : "disconnected",
+            uptime: Math.floor(process.uptime()),
+        });
     });
 
     // ─── Protected API Routes ───────────────────────────
 
-    // Create session
-    app.post("/api/sessions", requireAuth, async (req: AuthenticatedRequest, res) => {
+    app.post("/api/sessions", requireAuth, rateLimit, async (req: AuthenticatedRequest, res) => {
         try {
             const { channel } = req.body;
             const session = await agent.createSession(req.userId!, channel || "api");
@@ -205,11 +330,14 @@ export function createServer() {
         }
     });
 
-    // Send message
-    app.post("/api/sessions/:id/messages", requireAuth, async (req: AuthenticatedRequest, res) => {
+    app.post("/api/sessions/:id/messages", requireAuth, rateLimit, async (req: AuthenticatedRequest, res) => {
         try {
             const { content } = req.body;
             const sessionId = req.params.id as string;
+            if (!content || typeof content !== "string") {
+                res.status(400).json({ error: "Message content is required" });
+                return;
+            }
             const result = await agent.processMessage(
                 sessionId,
                 req.userId!,
@@ -222,7 +350,6 @@ export function createServer() {
         }
     });
 
-    // Get session history
     app.get("/api/sessions/:id/messages", requireAuth, async (req: AuthenticatedRequest, res) => {
         try {
             const sessionId = req.params.id as string;
@@ -233,12 +360,12 @@ export function createServer() {
         }
     });
 
-    // List available tools
     app.get("/api/tools", requireAuth, (_req, res) => {
         res.json(plugins.listTools());
     });
 
-    // Memory endpoints
+    // ─── Memory ─────────────────────────────────────────
+
     app.get("/api/memory", requireAuth, async (req: AuthenticatedRequest, res) => {
         try {
             const memories = await memory.list(req.userId!);
@@ -311,7 +438,7 @@ export function createServer() {
         }
     });
 
-    // ─── Audit Log ────────────────────────────────────────
+    // ─── Audit Log ──────────────────────────────────────
 
     app.get("/api/audit", requireAuth, async (req: AuthenticatedRequest, res) => {
         try {
@@ -328,15 +455,49 @@ export function createServer() {
         }
     });
 
-    // Start server
+    // ─── Start Server ───────────────────────────────────
+
     server.listen(PORT, () => {
         console.log(`[ORBIS] Core server running on port ${PORT}`);
         console.log(`[ORBIS] WebSocket: ws://localhost:${PORT}/ws`);
         console.log(`[ORBIS] REST API: http://localhost:${PORT}/api`);
-        console.log(`[ORBIS] Provider: ${provider.name}`);
+        console.log(`[ORBIS] Provider: ${provider.name} (${provider.model})`);
         console.log(`[ORBIS] Plugins: ${plugins.listTools().length} tools loaded`);
         console.log(`[ORBIS] Scheduler: heartbeat active`);
     });
+
+    // ─── Graceful Shutdown ──────────────────────────────
+
+    async function shutdown(signal: string) {
+        console.log(`\n[ORBIS] ${signal} received, shutting down gracefully...`);
+
+        scheduler.stop();
+
+        // Close WebSocket connections
+        for (const [, sockets] of clients) {
+            for (const ws of sockets) {
+                ws.close(1001, "Server shutting down");
+            }
+        }
+        wss.close();
+
+        // Cleanup plugins
+        await plugins.cleanupAll();
+
+        // Close HTTP server
+        server.close(() => {
+            console.log("[ORBIS] HTTP server closed");
+        });
+
+        // Close database
+        await db.end();
+        console.log("[ORBIS] Database pool closed");
+
+        process.exit(0);
+    }
+
+    process.on("SIGINT", () => shutdown("SIGINT"));
+    process.on("SIGTERM", () => shutdown("SIGTERM"));
 
     return { app, server, wss, agent, plugins, memory, scheduler, auth };
 }

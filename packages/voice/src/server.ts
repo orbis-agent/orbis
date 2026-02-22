@@ -44,6 +44,25 @@ export class VoiceServer {
             res.json({ status: "ok", activeSessions: this.sessions.size });
         });
 
+        // HTTP STT endpoint for Telegram and other clients
+        app.post("/stt", express.raw({ type: "audio/*", limit: "10mb" }), async (req, res) => {
+            try {
+                const stt = this.sttFactory();
+                const audioBuffer = Buffer.from(req.body as Buffer);
+                const language = (req.query.lang as string) || "es";
+                const chunk: AudioChunk = {
+                    data: audioBuffer,
+                    sampleRate: 16000,
+                    channels: 1,
+                    timestamp: Date.now(),
+                };
+                const text = await stt.transcribe([chunk], language);
+                res.json({ text });
+            } catch (err) {
+                res.status(500).json({ error: (err as Error).message });
+            }
+        });
+
         wss.on("connection", (ws, req) => {
             const url = new URL(req.url || "/", `http://${req.headers.host}`);
             const sessionId = url.searchParams.get("session");
