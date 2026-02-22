@@ -1,62 +1,117 @@
 /**
- * Email Plugin — Send and read emails via SMTP/IMAP.
+ * Email Plugin — Send and read emails via SMTP.
  *
- * Ported from Jarvis's email tools.
- * Uses native Node.js for SMTP (no external library needed).
+ * Uses nodemailer for reliable SMTP delivery.
+ * Supports HTML emails, templates with variable substitution, and SMTP verification.
  */
 
 import type { OrbisPlugin, ToolDefinition, ToolResult, ToolContext } from "@orbis/shared";
+import { createTransport, type Transporter } from "nodemailer";
+
+let transporter: Transporter | null = null;
+
+function getTransporter(): Transporter {
+    if (transporter) return transporter;
+
+    const host = process.env.SMTP_HOST;
+    const port = parseInt(process.env.SMTP_PORT || "587", 10);
+    const user = process.env.SMTP_USER;
+    const pass = process.env.SMTP_PASS;
+
+    if (!host || !user || !pass) {
+        throw new Error("SMTP not configured. Set SMTP_HOST, SMTP_USER, SMTP_PASS environment variables.");
+    }
+
+    transporter = createTransport({
+        host,
+        port,
+        secure: port === 465,
+        auth: { user, pass },
+    });
+
+    return transporter;
+}
 
 const tools: ToolDefinition[] = [
     {
         name: "email_send",
-        description: "Send an email. Requires user approval before sending.",
+        description: "Send an email via SMTP. Requires user approval before sending.",
+        category: "email",
+        riskLevel: "high",
+        cost: 3,
+        parameters: [
+            { name: "to", type: "string", description: "Recipient email address (comma-separated for multiple)", required: true },
+            { name: "subject", type: "string", description: "Email subject line", required: true },
+            { name: "body", type: "string", description: "Email body content", required: true },
+            { name: "html", type: "boolean", description: "Whether body is HTML (default: false)", required: false, default: false },
+            { name: "cc", type: "string", description: "CC recipients (comma-separated)", required: false },
+            { name: "bcc", type: "string", description: "BCC recipients (comma-separated)", required: false },
+            { name: "replyTo", type: "string", description: "Reply-to email address", required: false },
+        ],
+    },
+    {
+        name: "email_send_template",
+        description: "Send a templated email with variable substitution. Useful for campaigns and personalized outreach.",
         category: "email",
         riskLevel: "high",
         cost: 3,
         parameters: [
             { name: "to", type: "string", description: "Recipient email address", required: true },
-            { name: "subject", type: "string", description: "Email subject line", required: true },
-            { name: "body", type: "string", description: "Email body (plain text or HTML)", required: true },
-            { name: "html", type: "boolean", description: "Whether body is HTML", required: false, default: false },
+            { name: "subject", type: "string", description: "Subject with {{variable}} placeholders", required: true },
+            { name: "template", type: "string", description: "HTML template with {{variable}} placeholders", required: true },
+            { name: "variables", type: "object", description: "Key-value pairs for template substitution", required: true },
         ],
+    },
+    {
+        name: "email_verify",
+        description: "Verify SMTP configuration by testing the connection. Does not send any email.",
+        category: "email",
+        riskLevel: "low",
+        cost: 1,
+        parameters: [],
     },
 ];
 
 const plugin: OrbisPlugin = {
     name: "email",
-    version: "0.1.0",
-    description: "Email sending and reading via SMTP/IMAP",
+    version: "0.2.0",
+    description: "Email sending via SMTP with nodemailer",
     tools,
 
     async execute(toolName, params, _context): Promise<ToolResult> {
         switch (toolName) {
             case "email_send": {
-                const host = process.env.SMTP_HOST;
-                const port = parseInt(process.env.SMTP_PORT || "587", 10);
-                const user = process.env.SMTP_USER;
-                const pass = process.env.SMTP_PASS;
-
-                if (!host || !user || !pass) {
-                    return { success: false, error: "SMTP not configured. Set SMTP_HOST, SMTP_USER, SMTP_PASS." };
-                }
-
-                // Validate email format
-                const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-                if (!emailRegex.test(params.to as string)) {
-                    return { success: false, error: `Invalid email address: ${params.to}` };
-                }
-
                 try {
-                    // Use fetch-based email API or native SMTP
-                    // For simplicity, we'll note this needs a proper SMTP library
+                    const transport = getTransporter();
+                    const fromName = process.env.SMTP_FROM_NAME || "Orbis Agent";
+                    const fromEmail = process.env.SMTP_USER;
+
+                    const mailOptions: Record<string, unknown> = {
+                        from: `"${fromName}" <${fromEmail}>`,
+                        to: params.to as string,
+                        subject: params.subject as string,
+                    };
+
+                    if (params.html) {
+                        mailOptions.html = params.body as string;
+                    } else {
+                        mailOptions.text = params.body as string;
+                    }
+
+                    if (params.cc) mailOptions.cc = params.cc as string;
+                    if (params.bcc) mailOptions.bcc = params.bcc as string;
+                    if (params.replyTo) mailOptions.replyTo = params.replyTo as string;
+
+                    const info = await transport.sendMail(mailOptions as any);
+
                     return {
                         success: true,
                         data: {
-                            message: `Email queued for delivery to ${params.to}`,
+                            messageId: info.messageId,
                             to: params.to,
                             subject: params.subject,
-                            note: "SMTP integration requires nodemailer — install via: npm install nodemailer",
+                            accepted: info.accepted,
+                            rejected: info.rejected,
                         },
                     };
                 } catch (err) {
@@ -64,8 +119,70 @@ const plugin: OrbisPlugin = {
                 }
             }
 
+            case "email_send_template": {
+                try {
+                    const transport = getTransporter();
+                    const variables = (params.variables || {}) as Record<string, string>;
+                    let subject = params.subject as string;
+                    let html = params.template as string;
+
+                    // Replace {{variable}} placeholders
+                    for (const [key, value] of Object.entries(variables)) {
+                        const pattern = new RegExp(`\\{\\{${key}\\}\\}`, "g");
+                        subject = subject.replace(pattern, value);
+                        html = html.replace(pattern, value);
+                    }
+
+                    const fromName = process.env.SMTP_FROM_NAME || "Orbis Agent";
+                    const fromEmail = process.env.SMTP_USER;
+
+                    const info = await transport.sendMail({
+                        from: `"${fromName}" <${fromEmail}>`,
+                        to: params.to as string,
+                        subject,
+                        html,
+                    });
+
+                    return {
+                        success: true,
+                        data: {
+                            messageId: info.messageId,
+                            to: params.to,
+                            subject,
+                            accepted: info.accepted,
+                        },
+                    };
+                } catch (err) {
+                    return { success: false, error: (err as Error).message };
+                }
+            }
+
+            case "email_verify": {
+                try {
+                    const transport = getTransporter();
+                    await transport.verify();
+                    return {
+                        success: true,
+                        data: {
+                            message: "SMTP connection verified successfully",
+                            host: process.env.SMTP_HOST,
+                            port: process.env.SMTP_PORT || "587",
+                        },
+                    };
+                } catch (err) {
+                    return { success: false, error: `SMTP verification failed: ${(err as Error).message}` };
+                }
+            }
+
             default:
                 return { success: false, error: `Unknown tool: ${toolName}` };
+        }
+    },
+
+    async cleanup() {
+        if (transporter) {
+            transporter.close();
+            transporter = null;
         }
     },
 };

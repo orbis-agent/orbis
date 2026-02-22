@@ -1,6 +1,6 @@
 {
   "name": "@orbis/plugin-email",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -11,9 +11,11 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@orbis/shared": "*"
+    "@orbis/shared": "*",
+    "nodemailer": "^6.9.0"
   },
   "devDependencies": {
+    "@types/nodemailer": "^6.4.0",
     "typescript": "^5.6.0"
   }
 }

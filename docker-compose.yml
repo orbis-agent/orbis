@@ -1,9 +1,9 @@
 version: "3.9"
 
 services:
-  # ─── PostgreSQL Database ────────────────────────────────
+  # ─── PostgreSQL + pgvector ─────────────────────────────
   db:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_DB: orbis
       POSTGRES_USER: orbis
