@@ -1,0 +1,30 @@
+{
+  "name": "orbis",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The AI agent that listens, speaks, and acts",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*",
+    "plugins/*"
+  ],
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "clean": "turbo run clean",
+    "core": "npm run dev --workspace=packages/core",
+    "voice": "npm run dev --workspace=packages/voice",
+    "web": "npm run dev --workspace=packages/web",
+    "telegram": "npm run dev --workspace=packages/telegram"
+  },
+  "devDependencies": {
+    "turbo": "^2.3.0",
+    "typescript": "^5.6.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "packageManager": "npm@10.0.0"
+}

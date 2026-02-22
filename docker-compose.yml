@@ -1,0 +1,75 @@
+version: "3.9"
+
+services:
+  # ─── PostgreSQL Database ────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: orbis
+      POSTGRES_USER: orbis
+      POSTGRES_PASSWORD: orbis
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./packages/core/sql/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orbis"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ─── Core Agent ─────────────────────────────────────────
+  core:
+    build:
+      context: .
+      dockerfile: packages/core/Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://orbis:orbis@db:5432/orbis
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3000}:3000"
+    restart: unless-stopped
+
+  # ─── Voice Server ──────────────────────────────────────
+  voice:
+    build:
+      context: .
+      dockerfile: packages/voice/Dockerfile
+    env_file: .env
+    ports:
+      - "${VOICE_PORT:-3001}:3001"
+    depends_on:
+      - core
+    restart: unless-stopped
+
+  # ─── Web Frontend ──────────────────────────────────────
+  web:
+    build:
+      context: .
+      dockerfile: packages/web/Dockerfile
+    env_file: .env
+    ports:
+      - "${WEB_PORT:-3002}:3002"
+    depends_on:
+      - core
+      - voice
+    restart: unless-stopped
+
+  # ─── Telegram Bot (optional) ───────────────────────────
+  telegram:
+    build:
+      context: .
+      dockerfile: packages/telegram/Dockerfile
+    env_file: .env
+    depends_on:
+      - core
+    restart: unless-stopped
+    profiles:
+      - telegram  # Only starts with: docker compose --profile telegram up
+
+volumes:
+  pgdata:
