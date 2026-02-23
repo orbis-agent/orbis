@@ -21,7 +21,10 @@ import type { MemoryManager } from "../memory/memory-manager.js";
 import type { PluginManager } from "../tools/plugin-manager.js";
 import type { DatabaseClient } from "../db/client.js";
 import { SecurityGate } from "../security/gate.js";
-import { loadSkill, listSkills } from "../skills/loader.js";
+import { loadSkill, listSkills, getSkillsDirectory } from "../skills/loader.js";
+import { SkillScriptRunner } from "../skills/runner.js";
+import { PromptComposer, type UserPromptPreferences } from "../prompts/composer.js";
+import { EmailConfigService } from "../email/email-config-service.js";
 import { generateId, truncate } from "@orbis/shared";
 
 const MAX_ITERATIONS = 25;
@@ -70,9 +73,35 @@ const SAVE_MEMORY_TOOL = {
     },
 };
 
+/** Built-in tool: run_script — execute a CLI script from a loaded skill */
+const RUN_SCRIPT_TOOL = {
+    name: "run_script",
+    description: "Execute a script from a loaded skill. Scripts perform actions like sending emails, reading data, or interacting with external services. Always load the skill first with load_skill to see available scripts and their parameters.",
+    input_schema: {
+        type: "object",
+        properties: {
+            skill: {
+                type: "string",
+                description: "The skill slug (e.g., 'email')",
+            },
+            script: {
+                type: "string",
+                description: "The script name (e.g., 'smtp-send')",
+            },
+            args: {
+                type: "object",
+                description: "Arguments to pass to the script as JSON",
+            },
+        },
+        required: ["skill", "script"],
+    },
+};
+
 export class OrbisAgent {
     private security = new SecurityGate();
     private loadedSkills = new Map<string, string>(); // sessionId → skill instructions
+    private promptComposer = new PromptComposer();
+    private scriptRunner = new SkillScriptRunner(getSkillsDirectory());
 
     constructor(
         private provider: LLMProvider,
@@ -126,12 +155,18 @@ export class OrbisAgent {
         const memoryContext = await this.memory.buildContext(userId, userMessage);
         const pluginTools = this.plugins.toAnthropicFormat();
 
-        // Add built-in tools (skills, memory)
-        const tools = [...pluginTools, LOAD_SKILL_TOOL, SAVE_MEMORY_TOOL];
+        // Add built-in tools (skills, memory, scripts)
+        const tools = [...pluginTools, LOAD_SKILL_TOOL, SAVE_MEMORY_TOOL, RUN_SCRIPT_TOOL];
 
-        // Build system prompt with skills and loaded skill instructions
+        // Build modular system prompt
         const skillInstructions = this.loadedSkills.get(sessionId) || "";
-        const systemPrompt = this.buildSystemPrompt(memoryContext, skillInstructions);
+        const userPreferences = await this.getUserPreferences(userId);
+        const systemPrompt = this.promptComposer.build({
+            memoryContext,
+            skillInstructions,
+            pluginTools: pluginTools as Record<string, unknown>[],
+            userPreferences,
+        });
 
         // Build message array with context compaction
         const messages = await this.buildMessages(sessionId, history);
@@ -314,7 +349,7 @@ export class OrbisAgent {
 
         for (const call of toolCalls) {
             const name = call.name!;
-            if (name === "load_skill" || name === "save_memory") {
+            if (name === "load_skill" || name === "save_memory" || name === "run_script") {
                 builtInCalls.push(call);
             } else {
                 pluginCalls.push(call);
@@ -333,6 +368,13 @@ export class OrbisAgent {
             let result: ToolResult;
             if (toolName === "load_skill") {
                 result = this.handleLoadSkill(sessionId, toolArgs.slug as string);
+            } else if (toolName === "run_script") {
+                result = await this.handleRunScript(
+                    userId,
+                    toolArgs.skill as string,
+                    toolArgs.script as string,
+                    (toolArgs.args || {}) as Record<string, unknown>,
+                );
             } else {
                 result = await this.handleSaveMemory(
                     userId,
@@ -349,6 +391,17 @@ export class OrbisAgent {
                 is_error: !result.success,
             });
             emit({ type: "tool.completed", sessionId, toolName, result });
+        }
+
+        // Resolve email config only if needed (lazy, cached)
+        const needsEmailConfig = pluginCalls.some(c => c.name?.startsWith("email_"));
+        let resolvedEmailConfig: { host: string; port: number; secure: boolean; user: string; pass: string; fromName?: string } | undefined;
+        if (needsEmailConfig) {
+            try {
+                const emailService = new EmailConfigService(this.db);
+                const config = await emailService.resolve(userId);
+                resolvedEmailConfig = config || undefined;
+            } catch { /* fallback to env vars in plugin */ }
         }
 
         // Execute plugin tools in parallel
@@ -374,12 +427,13 @@ export class OrbisAgent {
                 }
             }
 
-            // Execute
+            // Execute with per-user email config if available
             const context = {
                 sessionId,
                 userId,
                 workspace: `/tmp/orbis-workspace/${sessionId.replace(/[^a-zA-Z0-9-]/g, "")}`,
                 provider: this.provider.name,
+                emailConfig: resolvedEmailConfig,
             };
 
             const startTime = Date.now();
@@ -458,42 +512,100 @@ export class OrbisAgent {
         }
     }
 
-    // ─── System Prompt ──────────────────────────────────
+    // ─── Script Execution ─────────────────────────────
 
-    private buildSystemPrompt(memoryContext: string, skillInstructions: string): string {
-        // Build available skills section
-        const skills = listSkills();
-        const skillsSection = skills.length > 0
-            ? `\n## Available Skills\nYou can load detailed instructions for these skills using the load_skill tool:\n${skills.map(s => `- **${s.slug}**: ${s.description}`).join("\n")}\n`
-            : "";
+    private async handleRunScript(
+        userId: string,
+        skillSlug: string,
+        scriptName: string,
+        args: Record<string, unknown>,
+    ): Promise<ToolResult> {
+        // Load the skill to verify it exists and has scripts
+        const skill = loadSkill(skillSlug);
+        if (!skill) {
+            return {
+                success: false,
+                error: `Skill "${skillSlug}" not found. Available: ${listSkills().map(s => s.slug).join(", ") || "none"}`,
+            };
+        }
 
-        // Build loaded skill section
-        const loadedSection = skillInstructions
-            ? `\n## Active Skill Instructions\nFollow these instructions carefully:\n${skillInstructions}\n`
-            : "";
+        if (!skill.scripts || skill.scripts.length === 0) {
+            return {
+                success: false,
+                error: `Skill "${skillSlug}" has no executable scripts.`,
+            };
+        }
 
-        return `You are Orbis, an AI assistant that can see, hear, speak, and take action.
+        // Find the requested script
+        const script = skill.scripts.find(s => s.name === scriptName);
+        if (!script) {
+            return {
+                success: false,
+                error: `Script "${scriptName}" not found in skill "${skillSlug}". Available: ${skill.scripts.map(s => s.name).join(", ")}`,
+            };
+        }
 
-You have access to tools that let you:
-- Browse the web and extract data from any website
-- Search Google and Google Maps
-- Send emails
-- Schedule tasks and set reminders (recurring or one-time)
-- Save and recall information about the user
-- Follow detailed skill instructions for complex workflows
+        // Build env vars — inject per-user email config for email skill
+        let env: Record<string, string> | undefined;
+        if (skillSlug === "email") {
+            try {
+                const emailService = new EmailConfigService(this.db);
+                const config = await emailService.resolve(userId);
+                if (config) {
+                    env = {
+                        SMTP_HOST: config.host,
+                        SMTP_PORT: String(config.port),
+                        SMTP_USER: config.user,
+                        SMTP_PASS: config.pass,
+                        SMTP_FROM_NAME: config.fromName || "Orbis",
+                        IMAP_HOST: config.host.replace("smtp.", "imap."),
+                        IMAP_PORT: "993",
+                        IMAP_USER: config.user,
+                        IMAP_PASS: config.pass,
+                    };
+                }
+            } catch {
+                // Fall through — script will use env vars or fail gracefully
+            }
+        }
 
-Use tools proactively to help the user. When given a task, execute it rather
-than just explaining how to do it.
+        // Execute the script
+        const scriptPath = `${skillSlug}/${script.file}`;
+        try {
+            const result = await this.scriptRunner.run(scriptPath, args, env);
+            return {
+                success: result.success,
+                data: result.data,
+                error: result.error,
+                metadata: {
+                    exitCode: result.exitCode,
+                    durationMs: result.durationMs,
+                    skill: skillSlug,
+                    script: scriptName,
+                },
+            };
+        } catch (err) {
+            return {
+                success: false,
+                error: `Script execution failed: ${(err as Error).message}`,
+            };
+        }
+    }
 
-When the user asks you to do something complex that matches an available skill,
-use the load_skill tool first to get detailed instructions.
+    // ─── User Preferences ─────────────────────────────
 
-Use save_memory to remember important facts, preferences, and instructions
-about the user for future conversations.
-${skillsSection}${loadedSection}
-${memoryContext}
-
-Current date: ${new Date().toISOString().split("T")[0]}`;
+    private async getUserPreferences(userId: string): Promise<UserPromptPreferences | undefined> {
+        try {
+            const result = await this.db.query(
+                "SELECT metadata FROM users WHERE id = $1",
+                [userId],
+            );
+            if (result.rows.length === 0) return undefined;
+            const metadata = result.rows[0].metadata || {};
+            return metadata.promptPreferences || undefined;
+        } catch {
+            return undefined;
+        }
     }
 
     private async storeMessage(sessionId: string, role: string, content: unknown, toolName?: string) {

@@ -10,7 +10,9 @@
  */
 
 import express from "express";
+import cookieParser from "cookie-parser";
 import { WebSocketServer, WebSocket } from "ws";
+import { validateEnv } from "./config/validate-env.js";
 import { createServer as createHttpServer } from "http";
 import { readdirSync, existsSync } from "fs";
 import { resolve, join } from "path";
@@ -19,10 +21,18 @@ import { PluginManager } from "./tools/plugin-manager.js";
 import { MemoryManager } from "./memory/memory-manager.js";
 import { Scheduler } from "./scheduler/scheduler.js";
 import { createProvider } from "./providers/factory.js";
-import { AuthService, requireAuth } from "./auth/auth.js";
+import { AuthService, requireAuth, verifyAccessToken } from "./auth/auth.js";
 import type { AuthenticatedRequest } from "./auth/auth.js";
 import { db } from "./db/client.js";
 import type { ProviderName, SessionChannel, OrbisEvent } from "@orbis/shared";
+import { listEmailProviders } from "@orbis/shared";
+import { EmailConfigService } from "./email/email-config-service.js";
+import { createCrmRouter } from "./routes/crm.js";
+import { ProactiveEngine } from "./proactive/engine.js";
+import { logger } from "./logger.js";
+
+const REFRESH_TOKEN_COOKIE = "orbis_rt";
+const REFRESH_TOKEN_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 const PORT = parseInt(process.env.PORT || "3000", 10);
 
@@ -34,7 +44,8 @@ function cors(req: express.Request, res: express.Response, next: express.NextFun
     const isAllowed = allowedOrigins.includes("*") || allowedOrigins.includes(origin);
 
     if (isAllowed) {
-        res.header("Access-Control-Allow-Origin", origin);
+        res.header("Access-Control-Allow-Origin", origin === "*" ? origin : origin);
+        res.header("Access-Control-Allow-Credentials", "true");
     }
     res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
     res.header("Access-Control-Allow-Headers", "Content-Type, Authorization");
@@ -84,13 +95,13 @@ setInterval(() => {
 
 // ─── Plugin Auto-Discovery ─────────────────────────────
 
-async function loadPlugins(plugins: PluginManager, scheduler: Scheduler): Promise<void> {
+async function loadPlugins(plugins: PluginManager, scheduler: Scheduler, database: typeof db): Promise<void> {
     // Find the plugins directory relative to the core package
     const coreDir = resolve(import.meta.url.replace("file://", ""), "../../..");
     const pluginsDir = resolve(coreDir, "../../plugins");
 
     if (!existsSync(pluginsDir)) {
-        console.warn(`[PLUGINS] Plugins directory not found: ${pluginsDir}`);
+        logger.warn({ path: pluginsDir }, "Plugins directory not found");
         return;
     }
 
@@ -105,7 +116,7 @@ async function loadPlugins(plugins: PluginManager, scheduler: Scheduler): Promis
         // Prefer compiled dist, fall back to src for dev mode
         const modulePath = existsSync(entryPoint) ? entryPoint : srcEntry;
         if (!existsSync(modulePath)) {
-            console.warn(`[PLUGINS] No entry found for ${dir}, skipping`);
+            logger.warn({ plugin: dir }, "No entry found, skipping");
             continue;
         }
 
@@ -113,14 +124,16 @@ async function loadPlugins(plugins: PluginManager, scheduler: Scheduler): Promis
             const mod = await import(modulePath);
             const plugin = mod.default || mod;
 
-            // Pass scheduler to scheduler plugin
+            // Pass dependencies to plugins that need them
             if (plugin.name === "scheduler" && plugin.initialize) {
                 await plugin.initialize({ scheduler });
+            } else if (plugin.name === "crm" && plugin.initialize) {
+                await plugin.initialize({ db: database });
             }
 
             await plugins.register(plugin);
         } catch (err) {
-            console.error(`[PLUGINS] Failed to load ${dir}:`, (err as Error).message);
+            logger.error({ plugin: dir, err }, "Failed to load plugin");
         }
     }
 }
@@ -128,8 +141,11 @@ async function loadPlugins(plugins: PluginManager, scheduler: Scheduler): Promis
 // ─── Server ─────────────────────────────────────────────
 
 export async function createServer() {
+    validateEnv();
+
     const app = express();
     app.use(cors);
+    app.use(cookieParser());
     app.use(express.json({ limit: "5mb" }));
 
     // Initialize components
@@ -142,25 +158,36 @@ export async function createServer() {
     const auth = new AuthService(db);
 
     // Auto-discover and load plugins
-    await loadPlugins(plugins, scheduler);
+    await loadPlugins(plugins, scheduler, db);
 
     const agent = new OrbisAgent(provider, memory, plugins, db);
 
+    // ─── CRM Routes ────────────────────────────────────
+    const crmRouter = createCrmRouter(db);
+    app.use("/api/crm", requireAuth, crmRouter);
+
+    // ─── Proactive Engine ──────────────────────────────
+    const proactive = new ProactiveEngine(db);
+    setInterval(() => proactive.tick().catch(err =>
+        logger.error({ err }, "Proactive tick error"),
+    ), 60_000); // Every 60 seconds
+    proactive.tick().catch(() => {}); // Initial tick
+
     // Set up scheduler handlers
     scheduler.onTask(async (task) => {
-        console.log(`[SCHEDULER] Executing task: ${task.name}`);
+        logger.info({ task: task.name }, "Executing scheduled task");
         const message = (task.payload as any).message || `Execute task: ${task.name}`;
         const sessionId = task.sessionId || (await agent.createSession(task.userId, "api")).id;
 
         try {
             await agent.processMessage(sessionId, task.userId, message, "api");
         } catch (err) {
-            console.error(`[SCHEDULER] Task execution failed:`, (err as Error).message);
+            logger.error({ task: task.name, err }, "Scheduled task execution failed");
         }
     });
 
     scheduler.onReminder(async (reminder) => {
-        console.log(`[SCHEDULER] Reminder for ${reminder.userId}: ${reminder.message}`);
+        logger.info({ userId: reminder.userId, message: reminder.message }, "Reminder triggered");
         await db.query(
             `INSERT INTO notifications (user_id, category, type, title, body, severity)
              VALUES ($1, 'agent', 'reminder', 'Reminder', $2, 'info')`,
@@ -188,17 +215,26 @@ export async function createServer() {
         }
     }
 
-    // ─── WebSocket ──────────────────────────────────────
+    // ─── WebSocket (authenticated) ──────────────────────
 
     wss.on("connection", (ws, req) => {
         const url = new URL(req.url || "/", `http://${req.headers.host}`);
         const sessionId = url.searchParams.get("session");
         if (!sessionId) { ws.close(4001, "Missing session"); return; }
 
-        if (!clients.has(sessionId)) clients.set(sessionId, new Set());
-        clients.get(sessionId)!.add(ws);
+        // WebSocket auth state — must authenticate via first message
+        let wsUserId: string | null = null;
+        let authTimeout: ReturnType<typeof setTimeout> | null = null;
+
+        // Auto-close if not authenticated within 10 seconds
+        authTimeout = setTimeout(() => {
+            if (!wsUserId) {
+                ws.close(4001, "Authentication timeout");
+            }
+        }, 10_000);
 
         ws.on("close", () => {
+            if (authTimeout) clearTimeout(authTimeout);
             clients.get(sessionId)?.delete(ws);
             if (clients.get(sessionId)?.size === 0) clients.delete(sessionId);
         });
@@ -206,10 +242,32 @@ export async function createServer() {
         ws.on("message", async (raw) => {
             try {
                 const msg = JSON.parse(raw.toString());
+
+                // First message must be auth
+                if (!wsUserId) {
+                    if (msg.type === "auth" && msg.token) {
+                        const userId = verifyAccessToken(msg.token);
+                        if (!userId) {
+                            ws.close(4001, "Invalid token");
+                            return;
+                        }
+                        wsUserId = userId;
+                        if (authTimeout) clearTimeout(authTimeout);
+
+                        if (!clients.has(sessionId)) clients.set(sessionId, new Set());
+                        clients.get(sessionId)!.add(ws);
+
+                        ws.send(JSON.stringify({ type: "auth", status: "ok" }));
+                    } else {
+                        ws.close(4001, "Authentication required");
+                    }
+                    return;
+                }
+
                 if (msg.type === "message") {
                     const result = await agent.processMessage(
                         sessionId,
-                        msg.userId || "anonymous",
+                        wsUserId,
                         msg.content,
                         (msg.channel as SessionChannel) || "web",
                         (event) => broadcast(sessionId, event),
@@ -252,6 +310,16 @@ export async function createServer() {
                 return;
             }
             const result = await auth.login(email, password);
+
+            // Set refresh token as httpOnly cookie (immune to XSS)
+            res.cookie(REFRESH_TOKEN_COOKIE, result.tokens.refreshToken, {
+                httpOnly: true,
+                secure: process.env.NODE_ENV === "production",
+                sameSite: "strict",
+                maxAge: REFRESH_TOKEN_MAX_AGE,
+                path: "/api/auth",
+            });
+
             res.json(result);
         } catch (err) {
             res.status(401).json({ error: (err as Error).message });
@@ -260,12 +328,23 @@ export async function createServer() {
 
     app.post("/api/auth/refresh", rateLimit, async (req, res) => {
         try {
-            const { refreshToken } = req.body;
+            // Read from httpOnly cookie first, fall back to body (backward compatible)
+            const refreshToken = req.cookies?.[REFRESH_TOKEN_COOKIE] || req.body.refreshToken;
             if (!refreshToken) {
                 res.status(400).json({ error: "Refresh token is required" });
                 return;
             }
             const tokens = await auth.refresh(refreshToken);
+
+            // Set new refresh token cookie (rotation)
+            res.cookie(REFRESH_TOKEN_COOKIE, tokens.refreshToken, {
+                httpOnly: true,
+                secure: process.env.NODE_ENV === "production",
+                sameSite: "strict",
+                maxAge: REFRESH_TOKEN_MAX_AGE,
+                path: "/api/auth",
+            });
+
             res.json(tokens);
         } catch (err) {
             res.status(401).json({ error: (err as Error).message });
@@ -275,6 +354,7 @@ export async function createServer() {
     app.post("/api/auth/logout", requireAuth, async (req: AuthenticatedRequest, res) => {
         try {
             await auth.revokeAll(req.userId!);
+            res.clearCookie(REFRESH_TOKEN_COOKIE, { path: "/api/auth" });
             res.json({ message: "Logged out successfully" });
         } catch (err) {
             res.status(500).json({ error: (err as Error).message });
@@ -389,6 +469,52 @@ export async function createServer() {
         }
     });
 
+    // ─── User Prompt Preferences ──────────────────────────
+
+    app.get("/api/preferences/prompt", requireAuth, async (req: AuthenticatedRequest, res) => {
+        try {
+            const result = await db.query(
+                "SELECT metadata FROM users WHERE id = $1",
+                [req.userId!],
+            );
+            const metadata = result.rows[0]?.metadata || {};
+            res.json(metadata.promptPreferences || {});
+        } catch (err) {
+            res.status(500).json({ error: (err as Error).message });
+        }
+    });
+
+    app.put("/api/preferences/prompt", requireAuth, async (req: AuthenticatedRequest, res) => {
+        try {
+            const { agentName, tone, language, customInstructions } = req.body;
+
+            if (tone && !["formal", "casual", "technical"].includes(tone)) {
+                res.status(400).json({ error: "tone must be: formal, casual, or technical" });
+                return;
+            }
+            if (customInstructions && customInstructions.length > 500) {
+                res.status(400).json({ error: "customInstructions must be 500 chars or fewer" });
+                return;
+            }
+
+            const prefs: Record<string, unknown> = {};
+            if (agentName) prefs.agentName = agentName;
+            if (tone) prefs.tone = tone;
+            if (language) prefs.language = language;
+            if (customInstructions) prefs.customInstructions = customInstructions;
+
+            await db.query(
+                `UPDATE users SET metadata = jsonb_set(
+                    COALESCE(metadata, '{}'), '{promptPreferences}', $1::jsonb
+                ), updated_at = NOW() WHERE id = $2`,
+                [JSON.stringify(prefs), req.userId!],
+            );
+            res.json(prefs);
+        } catch (err) {
+            res.status(500).json({ error: (err as Error).message });
+        }
+    });
+
     // ─── Scheduler REST API ─────────────────────────────
 
     app.get("/api/scheduler/tasks", requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -438,6 +564,102 @@ export async function createServer() {
         }
     });
 
+    // ─── Email Configuration ────────────────────────────
+
+    const emailConfigService = new EmailConfigService(db);
+
+    app.get("/api/email/providers", requireAuth, (_req, res) => {
+        const providers = listEmailProviders().map(p => ({
+            name: p.name,
+            displayName: p.displayName,
+            note: p.note || null,
+        }));
+        // Add "custom" as a provider option
+        providers.push({ name: "custom", displayName: "Custom SMTP", note: "Provide your own SMTP host and port" });
+        res.json(providers);
+    });
+
+    app.get("/api/email/config", requireAuth, async (req: AuthenticatedRequest, res) => {
+        try {
+            const config = await emailConfigService.get(req.userId!);
+            res.json(config || { configured: false });
+        } catch (err) {
+            res.status(500).json({ error: (err as Error).message });
+        }
+    });
+
+    app.post("/api/email/config", requireAuth, async (req: AuthenticatedRequest, res) => {
+        try {
+            const { provider, email, password, smtpHost, smtpPort, fromName } = req.body;
+
+            if (!provider || !email || !password) {
+                res.status(400).json({ error: "provider, email, and password are required" });
+                return;
+            }
+
+            const validProviders = [
+                "gmail", "outlook", "yahoo", "icloud", "protonmail",
+                "zoho", "aol", "office365", "gmx", "yandex", "mailru", "fastmail", "custom",
+            ];
+            if (!validProviders.includes(provider)) {
+                res.status(400).json({ error: `Invalid provider. Must be one of: ${validProviders.join(", ")}` });
+                return;
+            }
+
+            if (provider === "custom" && !smtpHost) {
+                res.status(400).json({ error: "smtpHost is required for custom provider" });
+                return;
+            }
+
+            const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+            if (!emailRegex.test(email)) {
+                res.status(400).json({ error: "Invalid email format" });
+                return;
+            }
+
+            const config = await emailConfigService.save(
+                req.userId!, provider, email, password,
+                { smtpHost, smtpPort, fromName },
+            );
+            res.json(config);
+        } catch (err) {
+            res.status(500).json({ error: (err as Error).message });
+        }
+    });
+
+    app.post("/api/email/config/verify", requireAuth, async (req: AuthenticatedRequest, res) => {
+        try {
+            const resolved = await emailConfigService.resolve(req.userId!);
+            if (!resolved) {
+                res.status(404).json({ error: "No email configuration found. Configure your email first." });
+                return;
+            }
+
+            const nodemailer = await import("nodemailer");
+            const transport = nodemailer.createTransport({
+                host: resolved.host,
+                port: resolved.port,
+                secure: resolved.secure,
+                auth: { user: resolved.user, pass: resolved.pass },
+            });
+
+            await transport.verify();
+            transport.close();
+            res.json({ success: true, message: "SMTP connection verified", host: resolved.host });
+        } catch (err) {
+            res.status(400).json({ success: false, error: `SMTP verification failed: ${(err as Error).message}` });
+        }
+    });
+
+    app.delete("/api/email/config", requireAuth, async (req: AuthenticatedRequest, res) => {
+        try {
+            await emailConfigService.delete(req.userId!);
+            res.json({ message: "Email configuration deleted" });
+        } catch (err) {
+            res.status(500).json({ error: (err as Error).message });
+        }
+    });
+
     // ─── Audit Log ──────────────────────────────────────
 
     app.get("/api/audit", requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -458,18 +680,18 @@ export async function createServer() {
     // ─── Start Server ───────────────────────────────────
 
     server.listen(PORT, () => {
-        console.log(`[ORBIS] Core server running on port ${PORT}`);
-        console.log(`[ORBIS] WebSocket: ws://localhost:${PORT}/ws`);
-        console.log(`[ORBIS] REST API: http://localhost:${PORT}/api`);
-        console.log(`[ORBIS] Provider: ${provider.name} (${provider.model})`);
-        console.log(`[ORBIS] Plugins: ${plugins.listTools().length} tools loaded`);
-        console.log(`[ORBIS] Scheduler: heartbeat active`);
+        logger.info({
+            port: PORT,
+            provider: provider.name,
+            model: provider.model,
+            plugins: plugins.listTools().length,
+        }, "Orbis core server started");
     });
 
     // ─── Graceful Shutdown ──────────────────────────────
 
     async function shutdown(signal: string) {
-        console.log(`\n[ORBIS] ${signal} received, shutting down gracefully...`);
+        logger.info({ signal }, "Shutting down gracefully");
 
         scheduler.stop();
 
@@ -486,12 +708,12 @@ export async function createServer() {
 
         // Close HTTP server
         server.close(() => {
-            console.log("[ORBIS] HTTP server closed");
+            logger.info("HTTP server closed");
         });
 
         // Close database
         await db.end();
-        console.log("[ORBIS] Database pool closed");
+        logger.info("Database pool closed");
 
         process.exit(0);
     }

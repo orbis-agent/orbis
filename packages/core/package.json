@@ -10,7 +10,8 @@
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "lint": "eslint src/"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
@@ -18,11 +19,16 @@
     "express": "^4.21.0",
     "openai": "^4.77.0",
     "pg": "^8.13.0",
+    "imapflow": "^1.0.0",
+    "nodemailer": "^6.9.0",
+    "cookie-parser": "^1.4.0",
     "ws": "^8.18.0",
     "zod": "^3.23.0"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",
+    "@types/cookie-parser": "^1.4.0",
+    "@types/nodemailer": "^6.4.0",
     "@types/node": "^22.0.0",
     "@types/pg": "^8.11.0",
     "@types/ws": "^8.5.0",

@@ -2,6 +2,7 @@
   "name": "orbis",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "The AI agent that listens, speaks, and acts",
   "license": "MIT",
   "workspaces": [
@@ -17,11 +18,25 @@
     "core": "npm run dev --workspace=packages/core",
     "voice": "npm run dev --workspace=packages/voice",
     "web": "npm run dev --workspace=packages/web",
-    "telegram": "npm run dev --workspace=packages/telegram"
+    "telegram": "npm run dev --workspace=packages/telegram",
+    "setup": "bash setup.sh",
+    "onboard": "npx tsx scripts/onboard.ts",
+    "doctor": "npx tsx scripts/doctor.ts",
+    "db:up": "docker compose up db -d",
+    "db:migrate": "docker compose exec -T db psql -U orbis -d orbis -f /docker-entrypoint-initdb.d/init.sql",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.0.1",
     "turbo": "^2.3.0",
-    "typescript": "^5.6.0"
+    "typescript": "^5.6.0",
+    "typescript-eslint": "^8.56.0",
+    "vitest": "^4.0.18"
   },
   "engines": {
     "node": ">=20.0.0"

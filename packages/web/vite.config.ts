@@ -11,4 +11,18 @@ export default defineConfig({
             "/voice": { target: "ws://localhost:3001", ws: true },
         },
     },
+    build: {
+        rollupOptions: {
+            output: {
+                manualChunks(id) {
+                    if (id.includes("node_modules/react-dom") || id.includes("node_modules/react/")) {
+                        return "vendor-react";
+                    }
+                    if (id.includes("node_modules/three") || id.includes("node_modules/@react-three")) {
+                        return "vendor-three";
+                    }
+                },
+            },
+        },
+    },
 });

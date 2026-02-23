@@ -6,6 +6,7 @@
  */
 
 import pg from "pg";
+import { logger } from "../logger.js";
 
 export interface DatabaseClient {
     query(sql: string, params?: unknown[]): Promise<{ rows: any[]; rowCount: number | null }>;
@@ -23,7 +24,7 @@ export function getDb(): DatabaseClient {
         });
 
         pool.on("error", (err) => {
-            console.error("[DB] Pool error:", err.message);
+            logger.error({ err }, "Database pool error");
         });
     }
     return {

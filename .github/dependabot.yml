@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      typescript:
+        patterns:
+          - "typescript*"
+          - "@typescript-eslint/*"
+      react:
+        patterns:
+          - "react*"
+          - "@types/react*"
+      three:
+        patterns:
+          - "three*"
+          - "@react-three/*"
+          - "@types/three"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

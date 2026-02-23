@@ -304,7 +304,7 @@ async function extractMeta(page: any, url: string): Promise<ToolResult> {
         document.querySelectorAll('script[type="application/ld+json"]').forEach(script => {
             try {
                 jsonLd.push(JSON.parse(script.textContent || ""));
-            } catch {}
+            } catch { /* ignore malformed JSON-LD */ }
         });
 
         return {

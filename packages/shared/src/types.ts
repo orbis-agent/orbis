@@ -87,6 +87,14 @@ export interface ToolContext {
     userId: string;
     workspace: string;
     provider: ProviderName;
+    emailConfig?: {
+        host: string;
+        port: number;
+        secure: boolean;
+        user: string;
+        pass: string;
+        fromName?: string;
+    };
 }
 
 /**
@@ -161,6 +169,13 @@ export interface SessionMessage {
 
 // ─── Skill Types (OpenClaw-inspired) ────────────────────
 
+export interface SkillScript {
+    name: string;
+    file: string;
+    description: string;
+    parameters: ToolParameter[];
+}
+
 export interface SkillDefinition {
     name: string;
     slug: string;
@@ -168,6 +183,8 @@ export interface SkillDefinition {
     instructions: string;
     toolsRequired: string[];
     parameters?: ToolParameter[];
+    scripts?: SkillScript[];
+    skillDir?: string;
 }
 
 // ─── Voice Types ────────────────────────────────────────

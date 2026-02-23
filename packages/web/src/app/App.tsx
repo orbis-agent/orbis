@@ -1,11 +1,20 @@
-import React, { useState } from "react";
+import React, { useState, Suspense, lazy } from "react";
 import { Orb } from "../components/orb/Orb.js";
 import { Chat } from "../components/chat/Chat.js";
 import { useVoice } from "../hooks/useVoice.js";
 import { useAgent } from "../hooks/useAgent.js";
+import { useAuth } from "../auth/AuthContext.js";
+import { Sidebar, type View } from "../components/ui/Sidebar.js";
+const DashboardPage = lazy(() => import("../pages/DashboardPage.js").then(m => ({ default: m.DashboardPage })));
+const ContactsPage = lazy(() => import("../pages/ContactsPage.js").then(m => ({ default: m.ContactsPage })));
+const CalendarPage = lazy(() => import("../pages/CalendarPage.js").then(m => ({ default: m.CalendarPage })));
+const InvoicesPage = lazy(() => import("../pages/InvoicesPage.js").then(m => ({ default: m.InvoicesPage })));
+const DealsPage = lazy(() => import("../pages/DealsPage.js").then(m => ({ default: m.DealsPage })));
 
 export function App() {
+    const [view, setView] = useState<View>("agent");
     const [mode, setMode] = useState<"voice" | "text">("voice");
+    const { user, logout } = useAuth();
     const agent = useAgent();
     const voice = useVoice(agent.sessionId);
 
@@ -14,10 +23,64 @@ export function App() {
             width: "100vw",
             height: "100vh",
             display: "flex",
+            background: "#010409",
+        }}>
+            {/* Sidebar */}
+            <Sidebar
+                currentView={view}
+                onNavigate={setView}
+                userName={user?.name || user?.email}
+                onLogout={logout}
+            />
+
+            {/* Content Area */}
+            <div style={{
+                flex: 1,
+                overflow: "auto",
+                background: view === "agent"
+                    ? "radial-gradient(ellipse at center, #0d1117 0%, #010409 100%)"
+                    : "#0d1117",
+            }}>
+                {view === "agent" && (
+                    <AgentView
+                        mode={mode}
+                        setMode={setMode}
+                        agent={agent}
+                        voice={voice}
+                    />
+                )}
+                <Suspense fallback={<div style={{ padding: 40, color: "#8b949e" }}>Loading...</div>}>
+                    {view === "dashboard" && <DashboardPage />}
+                    {view === "contacts" && <ContactsPage />}
+                    {view === "calendar" && <CalendarPage />}
+                    {view === "invoices" && <InvoicesPage />}
+                    {view === "deals" && <DealsPage />}
+                </Suspense>
+            </div>
+        </div>
+    );
+}
+
+/** The original Agent view (Orb + Chat) */
+function AgentView({
+    mode,
+    setMode,
+    agent,
+    voice,
+}: {
+    mode: "voice" | "text";
+    setMode: (m: "voice" | "text") => void;
+    agent: ReturnType<typeof useAgent>;
+    voice: ReturnType<typeof useVoice>;
+}) {
+    return (
+        <div style={{
+            width: "100%",
+            height: "100%",
+            display: "flex",
             flexDirection: "column",
             alignItems: "center",
             justifyContent: "center",
-            background: "radial-gradient(ellipse at center, #0d1117 0%, #010409 100%)",
             position: "relative",
         }}>
             {/* The Orb — always visible */}

@@ -258,3 +258,10 @@ export function requireAdmin(req: AuthenticatedRequest, res: Response, next: Nex
     }
     next();
 }
+
+/** Verify an access token string and return the userId, or null if invalid */
+export function verifyAccessToken(token: string): string | null {
+    const payload = verifyJwt(token);
+    if (!payload || payload.type !== "access") return null;
+    return payload.sub as string;
+}

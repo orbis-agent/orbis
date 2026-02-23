@@ -1,0 +1,219 @@
+/**
+ * Environment variable validation for Orbis core.
+ *
+ * Called at server startup to ensure every required variable is present,
+ * warn about missing optional ones, and print a clean summary of what
+ * features are configured.
+ */
+
+// ─── Types ───────────────────────────────────────────────
+
+type Severity = "error" | "warn" | "info";
+
+interface Issue {
+    variable: string;
+    severity: Severity;
+    message: string;
+}
+
+const VALID_PROVIDERS = ["anthropic", "openai", "ollama", "groq"] as const;
+type LLMProvider = (typeof VALID_PROVIDERS)[number];
+
+const PROVIDER_KEY_MAP: Record<Exclude<LLMProvider, "ollama">, string> = {
+    anthropic: "ANTHROPIC_API_KEY",
+    openai: "OPENAI_API_KEY",
+    groq: "GROQ_API_KEY",
+};
+
+// ─── Optional feature flags ──────────────────────────────
+
+interface OptionalFeature {
+    name: string;
+    envVar: string;
+    label: string;
+}
+
+const OPTIONAL_FEATURES: OptionalFeature[] = [
+    { name: "voice", envVar: "DEEPGRAM_API_KEY", label: "Voice (Deepgram)" },
+    { name: "telegram", envVar: "TELEGRAM_BOT_TOKEN", label: "Telegram bot" },
+    { name: "email", envVar: "SMTP_HOST", label: "Email (SMTP)" },
+    { name: "search", envVar: "TAVILY_API_KEY", label: "Web search (Tavily)" },
+    { name: "browser", envVar: "BROWSERLESS_TOKEN", label: "Browser automation" },
+];
+
+// ─── Box-drawing helpers ─────────────────────────────────
+
+const BOX = {
+    tl: "\u250C", tr: "\u2510", bl: "\u2514", br: "\u2518",
+    h: "\u2500", v: "\u2502", lj: "\u251C", rj: "\u2524",
+} as const;
+
+function drawRow(cols: string[], widths: number[]): string {
+    const cells = cols.map((c, i) => ` ${c.padEnd(widths[i])} `);
+    return `${BOX.v}${cells.join(BOX.v)}${BOX.v}`;
+}
+
+function drawLine(left: string, mid: string, right: string, widths: number[]): string {
+    return `${left}${widths.map(w => BOX.h.repeat(w + 2)).join(mid)}${right}`;
+}
+
+function printTable(headers: string[], rows: string[][]): void {
+    const widths = headers.map((h, i) =>
+        Math.max(h.length, ...rows.map(r => (r[i] || "").length)),
+    );
+
+    console.log(drawLine(BOX.tl, BOX.h, BOX.tr, widths));      // use plain h for inner joins too – simple style
+    console.log(drawRow(headers, widths));
+    console.log(drawLine(BOX.lj, BOX.h, BOX.rj, widths));
+    for (const row of rows) {
+        console.log(drawRow(row, widths));
+    }
+    console.log(drawLine(BOX.bl, BOX.h, BOX.br, widths));
+}
+
+// ─── Core validation ─────────────────────────────────────
+
+export function validateEnv(): void {
+    const issues: Issue[] = [];
+    const env = process.env;
+
+    // ── 1. LLM_PROVIDER ──────────────────────────────────
+
+    const rawProvider = env.LLM_PROVIDER;
+
+    if (!rawProvider) {
+        issues.push({
+            variable: "LLM_PROVIDER",
+            severity: "error",
+            message: `Not set. Must be one of: ${VALID_PROVIDERS.join(", ")}`,
+        });
+    } else if (!VALID_PROVIDERS.includes(rawProvider as LLMProvider)) {
+        issues.push({
+            variable: "LLM_PROVIDER",
+            severity: "error",
+            message: `Invalid value "${rawProvider}". Must be one of: ${VALID_PROVIDERS.join(", ")}`,
+        });
+    }
+
+    // ── 2. Provider API key ──────────────────────────────
+
+    const provider = rawProvider as LLMProvider | undefined;
+
+    if (provider && VALID_PROVIDERS.includes(provider)) {
+        if (provider !== "ollama") {
+            const requiredKey = PROVIDER_KEY_MAP[provider as Exclude<LLMProvider, "ollama">];
+            if (!env[requiredKey]) {
+                issues.push({
+                    variable: requiredKey,
+                    severity: "error",
+                    message: `Required for provider "${provider}" but not set`,
+                });
+            }
+        }
+    }
+
+    // ── 3. DATABASE_URL ──────────────────────────────────
+
+    if (!env.DATABASE_URL) {
+        issues.push({
+            variable: "DATABASE_URL",
+            severity: "warn",
+            message: "Not set. Will use default (postgres://localhost:5432/orbis)",
+        });
+    }
+
+    // ── 4. JWT_SECRET ────────────────────────────────────
+
+    if (!env.JWT_SECRET) {
+        issues.push({
+            variable: "JWT_SECRET",
+            severity: "warn",
+            message: "Not set. Auth will use an insecure default. Set this in production!",
+        });
+    }
+
+    // ── 5. NODE_ENV ──────────────────────────────────────
+
+    if (!env.NODE_ENV) {
+        issues.push({
+            variable: "NODE_ENV",
+            severity: "warn",
+            message: "Not set. Defaulting to \"development\"",
+        });
+    }
+
+    // ── Collect errors vs warnings ───────────────────────
+
+    const errors = issues.filter(i => i.severity === "error");
+    const warnings = issues.filter(i => i.severity === "warn");
+
+    // ── Print errors & exit if any ───────────────────────
+
+    if (errors.length > 0) {
+        console.error("");
+        console.error("[ORBIS] Environment validation FAILED");
+        console.error("");
+        printTable(
+            ["Variable", "Problem"],
+            errors.map(e => [e.variable, e.message]),
+        );
+        console.error("");
+        console.error(`[ORBIS] ${errors.length} required variable(s) missing. Server cannot start.`);
+        console.error("");
+        process.exit(1);
+    }
+
+    // ── Print warnings ───────────────────────────────────
+
+    if (warnings.length > 0) {
+        console.warn("");
+        console.warn("[ORBIS] Environment warnings:");
+        for (const w of warnings) {
+            console.warn(`  - ${w.variable}: ${w.message}`);
+        }
+    }
+
+    // ── Print configured features summary ────────────────
+
+    const configured: string[] = [];
+    const notConfigured: string[] = [];
+
+    for (const feat of OPTIONAL_FEATURES) {
+        if (env[feat.envVar]) {
+            configured.push(feat.label);
+        } else {
+            notConfigured.push(feat.label);
+        }
+    }
+
+    console.log("");
+    console.log("[ORBIS] Environment validation passed");
+    console.log("");
+
+    const summaryRows: string[][] = [
+        ["LLM_PROVIDER", env.LLM_PROVIDER || "(not set)", errors.length > 0 ? "ERROR" : "OK"],
+        ["DATABASE_URL", env.DATABASE_URL ? "(set)" : "default", env.DATABASE_URL ? "OK" : "WARN"],
+        ["JWT_SECRET", env.JWT_SECRET ? "(set)" : "not set", env.JWT_SECRET ? "OK" : "WARN"],
+        ["NODE_ENV", env.NODE_ENV || "development", env.NODE_ENV ? "OK" : "WARN"],
+    ];
+
+    printTable(["Variable", "Value", "Status"], summaryRows);
+
+    if (configured.length > 0) {
+        console.log("");
+        console.log("[ORBIS] Optional features enabled:");
+        for (const label of configured) {
+            console.log(`  + ${label}`);
+        }
+    }
+
+    if (notConfigured.length > 0) {
+        console.log("");
+        console.log("[ORBIS] Optional features not configured:");
+        for (const label of notConfigured) {
+            console.log(`  - ${label}`);
+        }
+    }
+
+    console.log("");
+}

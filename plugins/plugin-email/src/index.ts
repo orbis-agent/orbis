@@ -1,41 +1,66 @@
 /**
- * Email Plugin — Send and read emails via SMTP.
+ * Email Plugin — Send emails via SMTP with per-user configuration.
  *
- * Uses nodemailer for reliable SMTP delivery.
- * Supports HTML emails, templates with variable substitution, and SMTP verification.
+ * Priority: User's configured email provider → Global env vars fallback.
+ * Supports HTML, templates with {{variable}} substitution, and SMTP verification.
  */
 
 import type { OrbisPlugin, ToolDefinition, ToolResult, ToolContext } from "@orbis/shared";
 import { createTransport, type Transporter } from "nodemailer";
 
-let transporter: Transporter | null = null;
+// ─── Transporter Factory ───────────────────────────────
 
-function getTransporter(): Transporter {
-    if (transporter) return transporter;
+function getTransporter(context: ToolContext): Transporter {
+    // Priority 1: Per-user config from context
+    if (context.emailConfig) {
+        return createTransport({
+            host: context.emailConfig.host,
+            port: context.emailConfig.port,
+            secure: context.emailConfig.secure,
+            auth: {
+                user: context.emailConfig.user,
+                pass: context.emailConfig.pass,
+            },
+        });
+    }
 
+    // Priority 2: Global env vars (backward compatible)
     const host = process.env.SMTP_HOST;
     const port = parseInt(process.env.SMTP_PORT || "587", 10);
     const user = process.env.SMTP_USER;
     const pass = process.env.SMTP_PASS;
 
     if (!host || !user || !pass) {
-        throw new Error("SMTP not configured. Set SMTP_HOST, SMTP_USER, SMTP_PASS environment variables.");
+        throw new Error(
+            "Email not configured. Set up your email provider in settings, " +
+            "or set SMTP_HOST, SMTP_USER, SMTP_PASS environment variables.",
+        );
     }
 
-    transporter = createTransport({
+    return createTransport({
         host,
         port,
         secure: port === 465,
         auth: { user, pass },
     });
-
-    return transporter;
 }
+
+function getFromAddress(context: ToolContext): string {
+    if (context.emailConfig) {
+        const name = context.emailConfig.fromName || "Orbis Agent";
+        return `"${name}" <${context.emailConfig.user}>`;
+    }
+    const name = process.env.SMTP_FROM_NAME || "Orbis Agent";
+    const email = process.env.SMTP_USER;
+    return `"${name}" <${email}>`;
+}
+
+// ─── Tool Definitions ──────────────────────────────────
 
 const tools: ToolDefinition[] = [
     {
         name: "email_send",
-        description: "Send an email via SMTP. Requires user approval before sending.",
+        description: "Send an email via SMTP. Uses the user's configured email provider or falls back to system SMTP. Requires user approval before sending.",
         category: "email",
         riskLevel: "high",
         cost: 3,
@@ -64,7 +89,7 @@ const tools: ToolDefinition[] = [
     },
     {
         name: "email_verify",
-        description: "Verify SMTP configuration by testing the connection. Does not send any email.",
+        description: "Verify email configuration by testing the SMTP connection. Does not send any email.",
         category: "email",
         riskLevel: "low",
         cost: 1,
@@ -72,22 +97,23 @@ const tools: ToolDefinition[] = [
     },
 ];
 
+// ─── Plugin ────────────────────────────────────────────
+
 const plugin: OrbisPlugin = {
     name: "email",
-    version: "0.2.0",
-    description: "Email sending via SMTP with nodemailer",
+    version: "0.3.0",
+    description: "Email sending via SMTP with per-user provider configuration",
     tools,
 
-    async execute(toolName, params, _context): Promise<ToolResult> {
+    async execute(toolName, params, context): Promise<ToolResult> {
         switch (toolName) {
             case "email_send": {
                 try {
-                    const transport = getTransporter();
-                    const fromName = process.env.SMTP_FROM_NAME || "Orbis Agent";
-                    const fromEmail = process.env.SMTP_USER;
+                    const transport = getTransporter(context);
+                    const from = getFromAddress(context);
 
                     const mailOptions: Record<string, unknown> = {
-                        from: `"${fromName}" <${fromEmail}>`,
+                        from,
                         to: params.to as string,
                         subject: params.subject as string,
                     };
@@ -103,6 +129,7 @@ const plugin: OrbisPlugin = {
                     if (params.replyTo) mailOptions.replyTo = params.replyTo as string;
 
                     const info = await transport.sendMail(mailOptions as any);
+                    transport.close();
 
                     return {
                         success: true,
@@ -112,6 +139,7 @@ const plugin: OrbisPlugin = {
                             subject: params.subject,
                             accepted: info.accepted,
                             rejected: info.rejected,
+                            from,
                         },
                     };
                 } catch (err) {
@@ -121,7 +149,8 @@ const plugin: OrbisPlugin = {
 
             case "email_send_template": {
                 try {
-                    const transport = getTransporter();
+                    const transport = getTransporter(context);
+                    const from = getFromAddress(context);
                     const variables = (params.variables || {}) as Record<string, string>;
                     let subject = params.subject as string;
                     let html = params.template as string;
@@ -133,15 +162,13 @@ const plugin: OrbisPlugin = {
                         html = html.replace(pattern, value);
                     }
 
-                    const fromName = process.env.SMTP_FROM_NAME || "Orbis Agent";
-                    const fromEmail = process.env.SMTP_USER;
-
                     const info = await transport.sendMail({
-                        from: `"${fromName}" <${fromEmail}>`,
+                        from,
                         to: params.to as string,
                         subject,
                         html,
                     });
+                    transport.close();
 
                     return {
                         success: true,
@@ -150,6 +177,7 @@ const plugin: OrbisPlugin = {
                             to: params.to,
                             subject,
                             accepted: info.accepted,
+                            from,
                         },
                     };
                 } catch (err) {
@@ -159,14 +187,17 @@ const plugin: OrbisPlugin = {
 
             case "email_verify": {
                 try {
-                    const transport = getTransporter();
+                    const transport = getTransporter(context);
                     await transport.verify();
+                    const host = context.emailConfig?.host || process.env.SMTP_HOST || "unknown";
+                    transport.close();
+
                     return {
                         success: true,
                         data: {
                             message: "SMTP connection verified successfully",
-                            host: process.env.SMTP_HOST,
-                            port: process.env.SMTP_PORT || "587",
+                            host,
+                            source: context.emailConfig ? "user_config" : "env_vars",
                         },
                     };
                 } catch (err) {
@@ -176,13 +207,6 @@ const plugin: OrbisPlugin = {
 
             default:
                 return { success: false, error: `Unknown tool: ${toolName}` };
-        }
-    },
-
-    async cleanup() {
-        if (transporter) {
-            transporter.close();
-            transporter = null;
         }
     },
 };

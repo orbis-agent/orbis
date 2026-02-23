@@ -1,10 +1,12 @@
 /**
  * useAgent — React hook for text-based interaction with Orbis core.
  *
- * Creates a session and manages message history.
+ * Creates an authenticated session and manages message history.
+ * Uses apiFetch for automatic token management (no hardcoded userId).
  */
 
 import { useState, useCallback, useEffect } from "react";
+import { apiFetch } from "../auth/api.js";
 
 interface Message {
     role: "user" | "assistant";
@@ -24,14 +26,12 @@ export function useAgent(): UseAgentReturn {
     const [messages, setMessages] = useState<Message[]>([]);
     const [isLoading, setIsLoading] = useState(false);
 
-    // Create session on mount
+    // Create authenticated session on mount
     useEffect(() => {
-        fetch("/api/sessions", {
+        apiFetch<{ id: string }>("/api/sessions", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ userId: "web-user", channel: "web" }),
+            body: { channel: "web" },
         })
-            .then(r => r.json())
             .then(data => setSessionId(data.id))
             .catch(err => console.error("Failed to create session:", err));
     }, []);
@@ -44,13 +44,13 @@ export function useAgent(): UseAgentReturn {
         setIsLoading(true);
 
         try {
-            const response = await fetch(`/api/sessions/${sessionId}/messages`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ userId: "web-user", content: text }),
-            });
-
-            const data = await response.json();
+            const data = await apiFetch<{ response: string }>(
+                `/api/sessions/${sessionId}/messages`,
+                {
+                    method: "POST",
+                    body: { content: text },
+                },
+            );
             const assistantMsg: Message = {
                 role: "assistant",
                 content: data.response || "No response",

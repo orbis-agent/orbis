@@ -44,8 +44,11 @@ COPY --from=builder /app/packages/shared/ packages/shared/
 COPY --from=builder /app/packages/core/ packages/core/
 COPY --from=builder /app/plugins/ plugins/
 
-# Copy skills directory
+# Copy skills directory (includes CLI scripts for run_script tool)
 COPY packages/core/skills/ packages/core/skills/
+
+# tsx is needed at runtime for skill scripts (.ts)
+RUN npm install -g tsx
 
 ENV NODE_ENV=production
 ENV PORT=3000

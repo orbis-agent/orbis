@@ -2,13 +2,18 @@
  * useVoice — React hook for voice interaction with Orbis.
  *
  * Manages:
- * - WebSocket connection to voice server
+ * - Authenticated WebSocket connection to voice server
  * - Microphone capture via Web Audio API
  * - Audio playback of TTS responses
  * - Pipeline state tracking
+ *
+ * Security:
+ * - Token sent as first WebSocket message (not in URL)
+ * - Audio streaming only starts after auth confirmation
  */
 
 import { useState, useRef, useCallback, useEffect } from "react";
+import { getAccessToken } from "../auth/api.js";
 
 type VoiceState = "idle" | "listening" | "processing" | "speaking";
 
@@ -34,6 +39,9 @@ export function useVoice(sessionId: string | null): UseVoiceReturn {
     const start = useCallback(async () => {
         if (!sessionId) return;
 
+        const token = getAccessToken();
+        if (!token) return;
+
         // Get microphone access
         const stream = await navigator.mediaDevices.getUserMedia({
             audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true },
@@ -47,7 +55,7 @@ export function useVoice(sessionId: string | null): UseVoiceReturn {
         const processor = audioContext.createScriptProcessor(4096, 1, 1);
         processorRef.current = processor;
 
-        // Connect to voice server
+        // Connect to voice server (no token in URL)
         const wsUrl = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/voice?session=${sessionId}&lang=es`;
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
@@ -55,21 +63,8 @@ export function useVoice(sessionId: string | null): UseVoiceReturn {
         ws.binaryType = "arraybuffer";
 
         ws.onopen = () => {
-            setState("listening");
-
-            // Start sending audio
-            processor.onaudioprocess = (e) => {
-                if (ws.readyState !== WebSocket.OPEN) return;
-                const input = e.inputBuffer.getChannelData(0);
-                const pcm16 = new Int16Array(input.length);
-                for (let i = 0; i < input.length; i++) {
-                    pcm16[i] = Math.max(-32768, Math.min(32767, input[i] * 32768));
-                }
-                ws.send(pcm16.buffer);
-            };
-
-            source.connect(processor);
-            processor.connect(audioContext.destination);
+            // Authenticate via first message (token never in URL)
+            ws.send(JSON.stringify({ type: "auth", token }));
         };
 
         ws.onmessage = (event) => {
@@ -80,6 +75,26 @@ export function useVoice(sessionId: string | null): UseVoiceReturn {
                 // JSON control message
                 try {
                     const msg = JSON.parse(event.data);
+
+                    // Auth confirmed — start streaming audio
+                    if (msg.type === "auth" && msg.status === "ok") {
+                        setState("listening");
+
+                        processor.onaudioprocess = (e) => {
+                            if (ws.readyState !== WebSocket.OPEN) return;
+                            const input = e.inputBuffer.getChannelData(0);
+                            const pcm16 = new Int16Array(input.length);
+                            for (let i = 0; i < input.length; i++) {
+                                pcm16[i] = Math.max(-32768, Math.min(32767, input[i] * 32768));
+                            }
+                            ws.send(pcm16.buffer);
+                        };
+
+                        source.connect(processor);
+                        processor.connect(audioContext.destination);
+                        return;
+                    }
+
                     if (msg.type === "state") setState(msg.state);
                     if (msg.type === "transcript") setTranscript(msg.text);
                 } catch { /* ignore */ }

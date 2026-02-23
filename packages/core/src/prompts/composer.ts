@@ -1,0 +1,144 @@
+/**
+ * PromptComposer — Modular system prompt composition (OpenClaw-inspired).
+ *
+ * Replaces the monolithic buildSystemPrompt() with composable markdown modules
+ * and dynamic sections (tools, skills, memory, user preferences).
+ */
+
+import { readFileSync, existsSync } from "fs";
+import { join, dirname } from "path";
+import { fileURLToPath } from "url";
+import { listSkills } from "../skills/loader.js";
+
+// ─── Types ─────────────────────────────────────────────
+
+export interface PromptContext {
+    memoryContext: string;
+    skillInstructions: string;
+    pluginTools: Record<string, unknown>[];
+    userPreferences?: UserPromptPreferences;
+}
+
+export interface UserPromptPreferences {
+    agentName?: string;
+    tone?: "formal" | "casual" | "technical";
+    language?: string;
+    customInstructions?: string;
+}
+
+// ─── Composer ──────────────────────────────────────────
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const DEFAULT_MODULES_DIR = join(__dirname, "modules");
+
+export class PromptComposer {
+    private modulesDir: string;
+    private moduleCache = new Map<string, string>();
+
+    constructor(modulesDir?: string) {
+        this.modulesDir = modulesDir || DEFAULT_MODULES_DIR;
+    }
+
+    /** Build the full system prompt from modules + dynamic context */
+    build(context: PromptContext): string {
+        const sections: string[] = [];
+
+        // 1. Identity (static)
+        const identity = this.loadModule("identity");
+        if (context.userPreferences?.agentName) {
+            sections.push(identity.replace("Orbis", context.userPreferences.agentName));
+        } else {
+            sections.push(identity);
+        }
+
+        // 2. Capabilities (static)
+        sections.push(this.loadModule("capabilities"));
+
+        // 3. Rules (static)
+        sections.push(this.loadModule("rules"));
+
+        // 4. Tools (dynamic)
+        const toolsSection = this.buildToolsSection(context.pluginTools);
+        if (toolsSection) sections.push(toolsSection);
+
+        // 5. Skills (dynamic)
+        const skillsSection = this.buildSkillsSection(context.skillInstructions);
+        if (skillsSection) sections.push(skillsSection);
+
+        // 6. User preferences (dynamic)
+        const userSection = this.buildUserSection(context.userPreferences);
+        if (userSection) sections.push(userSection);
+
+        // 7. Memory (dynamic)
+        if (context.memoryContext.trim()) {
+            sections.push(context.memoryContext);
+        }
+
+        // 8. Date
+        sections.push(`Current date: ${new Date().toISOString().split("T")[0]}`);
+
+        return sections.filter(s => s.trim()).join("\n\n");
+    }
+
+    /** Load a markdown module from disk (cached) */
+    private loadModule(name: string): string {
+        const cached = this.moduleCache.get(name);
+        if (cached !== undefined) return cached;
+
+        const filePath = join(this.modulesDir, `${name}.md`);
+        if (!existsSync(filePath)) {
+            console.warn(`[PROMPT] Module "${name}" not found at ${filePath}`);
+            this.moduleCache.set(name, "");
+            return "";
+        }
+
+        const content = readFileSync(filePath, "utf-8").trim();
+        this.moduleCache.set(name, content);
+        return content;
+    }
+
+    /** Clear module cache (for hot-reload) */
+    clearCache(): void {
+        this.moduleCache.clear();
+    }
+
+    /** Build tools summary — LLM already sees full schemas via the tools API parameter */
+    private buildToolsSection(pluginTools: Record<string, unknown>[]): string {
+        if (pluginTools.length === 0) return "";
+        const toolNames = pluginTools.map((t) => t.name as string);
+        return `## Available Tools\nYou have ${toolNames.length} tools available: ${toolNames.join(", ")}.\nUse tools proactively to help the user. Execute tasks rather than just explaining how.`;
+    }
+
+    /** Build skills list + loaded skill instructions */
+    private buildSkillsSection(skillInstructions: string): string {
+        const skills = listSkills();
+        const parts: string[] = [];
+
+        if (skills.length > 0) {
+            parts.push(
+                `## Available Skills\nYou can load detailed instructions for these skills using the load_skill tool:\n` +
+                skills.map(s => `- **${s.slug}**: ${s.description}`).join("\n"),
+            );
+        }
+
+        if (skillInstructions) {
+            parts.push(
+                `## Active Skill Instructions\nFollow these instructions carefully:\n${skillInstructions}`,
+            );
+        }
+
+        return parts.join("\n\n");
+    }
+
+    /** Build user preferences section */
+    private buildUserSection(prefs?: UserPromptPreferences): string {
+        if (!prefs) return "";
+
+        const lines: string[] = ["## User Preferences"];
+        if (prefs.tone) lines.push(`- Communication tone: ${prefs.tone}`);
+        if (prefs.language) lines.push(`- Respond in: ${prefs.language}`);
+        if (prefs.customInstructions) lines.push(`- Custom instructions: ${prefs.customInstructions}`);
+
+        return lines.length > 1 ? lines.join("\n") : "";
+    }
+}
