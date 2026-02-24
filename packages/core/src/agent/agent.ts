@@ -28,7 +28,7 @@ import { SkillScriptRunner } from "../skills/runner.js";
 import { PromptComposer, type UserPromptPreferences } from "../prompts/composer.js";
 import { EmailConfigService } from "../email/email-config-service.js";
 import { generateId, truncate } from "@orbis/shared";
-import { loadCognitionConfig, parseThinking, ReflectionEngine, SelfEvaluator, KnowledgeGraph, TaskPlanner, SkillForge, MetaCognition } from "../cognition/index.js";
+import { loadCognitionConfig, parseThinking, ReflectionEngine, SelfEvaluator, KnowledgeGraph, TaskPlanner, SkillForge, MetaCognition, WorkspaceLearning } from "../cognition/index.js";
 import type { ToolCallRecord } from "../cognition/index.js";
 import { logger } from "../logger.js";
 
@@ -116,6 +116,7 @@ export class OrbisAgent {
     private planner: TaskPlanner;
     private skillForge: SkillForge;
     private metaCognition: MetaCognition;
+    private workspaceLearning: WorkspaceLearning;
 
     constructor(
         private provider: LLMProvider,
@@ -130,6 +131,7 @@ export class OrbisAgent {
         this.planner = new TaskPlanner(provider, this.cognitionConfig);
         this.skillForge = new SkillForge(provider, db, this.cognitionConfig);
         this.metaCognition = new MetaCognition(provider, memory, db, this.cognitionConfig);
+        this.workspaceLearning = new WorkspaceLearning(provider, db, this.cognitionConfig);
     }
 
     /**
@@ -156,6 +158,11 @@ export class OrbisAgent {
     /** Get the SkillForge instance (for external use) */
     getSkillForge() {
         return this.skillForge;
+    }
+
+    /** Get the WorkspaceLearning instance (for scheduler use) */
+    getWorkspaceLearning() {
+        return this.workspaceLearning;
     }
 
     /** Create a new session */
@@ -190,7 +197,7 @@ export class OrbisAgent {
         sessionId: string,
         userId: string,
         userMessage: string,
-        channel: SessionChannel,
+        _channel: SessionChannel,
         onEvent?: (event: OrbisEvent) => void,
     ): Promise<string> {
         const emit = onEvent || (() => {});
@@ -205,7 +212,9 @@ export class OrbisAgent {
         await this.storeMessage(sessionId, "user", redactPii(userMessage));
 
         // Infer satisfaction from user's new message (async, non-blocking)
-        this.evaluator.inferSatisfaction(userMessage).catch(() => {});
+        this.evaluator.inferSatisfaction(userMessage).catch((err) => {
+            agentLog.debug({ err }, "Satisfaction inference failed");
+        });
 
         // Build context with semantic memory recall
         const history = await this.getHistory(sessionId);
@@ -214,6 +223,12 @@ export class OrbisAgent {
 
         // Build knowledge graph context (async, but awaited for prompt)
         const graphContext = await this.knowledgeGraph.buildGraphContext(userId, userMessage);
+
+        // Build workspace intelligence context (cross-user learning)
+        const workspaceContext = await this.workspaceLearning.buildWorkspaceContext().catch((err) => {
+            agentLog.warn({ err }, "Workspace context build failed");
+            return "";
+        });
 
         // Check if the message needs autonomous planning
         const toolNames = pluginTools.map((t: any) => t.name as string);
@@ -236,6 +251,7 @@ export class OrbisAgent {
             enableThinking: this.cognitionConfig.enableThinking,
             graphContext,
             planContext,
+            workspaceContext,
         });
 
         // Build message array with context compaction
@@ -312,25 +328,33 @@ export class OrbisAgent {
         }
 
         // Store assistant response (with thinking if available)
-        await this.storeMessage(sessionId, "assistant", finalResponse, undefined, lastThinking).catch(() => {});
+        await this.storeMessage(sessionId, "assistant", finalResponse, undefined, lastThinking).catch((err) => {
+            agentLog.error({ sessionId, err }, "Failed to store assistant response");
+        });
 
         // Fire-and-forget: Self-Evaluation (Layer 3)
         if (allToolCalls.length > 0) {
             this.evaluator.evaluate(
                 sessionId, userId, userMessage, finalResponse, allToolCalls,
-            ).catch(() => {});
+            ).catch((err) => {
+                agentLog.warn({ sessionId, err }, "Self-evaluation failed");
+            });
         }
 
         // Fire-and-forget: Knowledge Graph entity extraction
         this.knowledgeGraph.extractEntities(
             userId, userMessage, finalResponse,
-        ).catch(() => {});
+        ).catch((err) => {
+            agentLog.warn({ userId, err }, "Knowledge graph extraction failed");
+        });
 
         // Fire-and-forget: Reflection (Layer 2)
         const updatedHistory = await this.getHistory(sessionId);
         this.reflectionEngine.reflect(
             sessionId, userId, updatedHistory,
-        ).catch(() => {});
+        ).catch((err) => {
+            agentLog.warn({ sessionId, err }, "Reflection failed");
+        });
 
         return finalResponse;
     }

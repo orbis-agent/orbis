@@ -30,6 +30,8 @@ import { listEmailProviders } from "@orbis/shared";
 import { EmailConfigService } from "./email/email-config-service.js";
 import { createCrmRouter } from "./routes/crm.js";
 import { ProactiveEngine } from "./proactive/engine.js";
+import { ProactiveEngine as CognitionProactiveEngine } from "./cognition/proactive.js";
+import { loadCognitionConfig } from "./cognition/config.js";
 import { logger } from "./logger.js";
 import { LoginGuard } from "./security/login-guard.js";
 
@@ -245,12 +247,73 @@ export async function createServer() {
     const crmRouter = createCrmRouter(db);
     app.use("/api/crm", requireAuth, crmRouter);
 
-    // ─── Proactive Engine ──────────────────────────────
+    // ─── Proactive Engines ─────────────────────────────
+    // Server-level proactive: appointment reminders + overdue invoices
     const proactive = new ProactiveEngine(db);
     setInterval(() => proactive.tick().catch(err =>
         logger.error({ err }, "Proactive tick error"),
     ), 60_000); // Every 60 seconds
     proactive.tick().catch(() => {}); // Initial tick
+
+    // Cognition-level proactive: conversation pattern analysis + suggestions
+    const cognitionConfig = loadCognitionConfig();
+    const cognitionProactive = new CognitionProactiveEngine(provider, db, cognitionConfig);
+
+    // Run cognition proactive analysis every 5 minutes for active users
+    setInterval(async () => {
+        try {
+            const activeUsers = await db.query(
+                `SELECT DISTINCT user_id FROM sessions
+                 WHERE updated_at > NOW() - INTERVAL '1 hour' LIMIT 20`,
+            );
+            for (const row of activeUsers.rows) {
+                const suggestions = await cognitionProactive.detectOpportunities(row.user_id);
+                if (suggestions.length > 0) {
+                    log.info({ userId: row.user_id, count: suggestions.length }, "Proactive suggestions generated");
+                    // Broadcast to connected WebSocket clients
+                    for (const [, sockets] of clients) {
+                        const payload = JSON.stringify({
+                            type: "proactive.suggestions",
+                            suggestions,
+                        });
+                        for (const ws of sockets) {
+                            if (ws.readyState === 1 /* OPEN */) ws.send(payload);
+                        }
+                    }
+                }
+            }
+        } catch (err) {
+            logger.warn({ err }, "Cognition proactive tick failed");
+        }
+    }, 5 * 60_000); // Every 5 minutes
+
+    // ─── MetaCognition Scheduler (daily per user) ────
+    setInterval(async () => {
+        try {
+            const users = await db.query(
+                `SELECT DISTINCT user_id FROM performance_log
+                 WHERE created_at > NOW() - INTERVAL '7 days' LIMIT 50`,
+            );
+            for (const row of users.rows) {
+                await agent.runMetaCognition(row.user_id);
+            }
+            if (users.rows.length > 0) {
+                log.info({ userCount: users.rows.length }, "MetaCognition analysis completed");
+            }
+        } catch (err) {
+            logger.warn({ err }, "MetaCognition scheduler failed");
+        }
+    }, 24 * 60 * 60_000); // Every 24 hours
+
+    // ─── WorkspaceLearning Scheduler (weekly) ────────
+    setInterval(async () => {
+        try {
+            await agent.getWorkspaceLearning().aggregateInsights();
+            log.info("WorkspaceLearning aggregation completed");
+        } catch (err) {
+            logger.warn({ err }, "WorkspaceLearning scheduler failed");
+        }
+    }, 7 * 24 * 60 * 60_000); // Every 7 days
 
     // Set up scheduler handlers
     scheduler.onTask(async (task) => {
