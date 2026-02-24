@@ -83,6 +83,18 @@ async function verifyPassword(password: string, hash: string): Promise<boolean> 
     });
 }
 
+// ─── Password Complexity ────────────────────────────
+
+export function validatePasswordComplexity(password: string): { valid: boolean; reason?: string } {
+    if (password.length < 8) return { valid: false, reason: "Password must be at least 8 characters" };
+    if (password.length > 128) return { valid: false, reason: "Password must be 128 characters or fewer" };
+    if (!/[a-z]/.test(password)) return { valid: false, reason: "Password must contain a lowercase letter" };
+    if (!/[A-Z]/.test(password)) return { valid: false, reason: "Password must contain an uppercase letter" };
+    if (!/[0-9]/.test(password)) return { valid: false, reason: "Password must contain a number" };
+    if (!/[^a-zA-Z0-9]/.test(password)) return { valid: false, reason: "Password must contain a special character" };
+    return { valid: true };
+}
+
 // ─── Auth Service ───────────────────────────────────────
 
 export interface AuthUser {
@@ -203,7 +215,14 @@ export class AuthService {
     }
 
     private async generateTokens(userId: string): Promise<TokenPair> {
-        const accessToken = signJwt({ sub: userId, type: "access" }, ACCESS_TOKEN_TTL);
+        // Fetch role for inclusion in JWT
+        let role = "user";
+        try {
+            const roleResult = await this.db.query("SELECT role FROM users WHERE id = $1", [userId]);
+            if (roleResult.rows.length > 0) role = roleResult.rows[0].role;
+        } catch { /* default to user */ }
+
+        const accessToken = signJwt({ sub: userId, role, type: "access" }, ACCESS_TOKEN_TTL);
 
         const refreshTokenRaw = randomBytes(32).toString("hex");
         const refreshTokenHash = createHash("sha256").update(refreshTokenRaw).digest("hex");
@@ -247,10 +266,11 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     }
 
     req.userId = payload.sub as string;
+    req.userRole = (payload.role as string) || "user";
     next();
 }
 
-/** Middleware: require admin role */
+/** Middleware: require admin role (must be used after requireAuth) */
 export function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
     if (req.userRole !== "admin") {
         res.status(403).json({ error: "Admin access required" });

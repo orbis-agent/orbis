@@ -14,18 +14,25 @@
 
 import type {
     LLMMessage, LLMContentBlock, SessionChannel,
-    ToolResult, OrbisEvent, SessionMessage,
+    ToolResult, OrbisEvent, SessionMessage, CognitionConfig,
 } from "@orbis/shared";
 import type { LLMProvider, ChatOptions } from "../providers/factory.js";
 import type { MemoryManager } from "../memory/memory-manager.js";
 import type { PluginManager } from "../tools/plugin-manager.js";
 import type { DatabaseClient } from "../db/client.js";
 import { SecurityGate } from "../security/gate.js";
+import { scanUserInput, wrapUserContent, sanitizeToolOutput } from "../security/prompt-guard.js";
+import { redactPii } from "../security/pii-guard.js";
 import { loadSkill, listSkills, getSkillsDirectory } from "../skills/loader.js";
 import { SkillScriptRunner } from "../skills/runner.js";
 import { PromptComposer, type UserPromptPreferences } from "../prompts/composer.js";
 import { EmailConfigService } from "../email/email-config-service.js";
 import { generateId, truncate } from "@orbis/shared";
+import { loadCognitionConfig, parseThinking, ReflectionEngine, SelfEvaluator, KnowledgeGraph, TaskPlanner, SkillForge, MetaCognition } from "../cognition/index.js";
+import type { ToolCallRecord } from "../cognition/index.js";
+import { logger } from "../logger.js";
+
+const agentLog = logger.child({ module: "agent" });
 
 const MAX_ITERATIONS = 25;
 const MAX_TOKENS = 8192;
@@ -65,8 +72,8 @@ const SAVE_MEMORY_TOOL = {
             },
             category: {
                 type: "string",
-                enum: ["preference", "fact", "instruction", "context"],
-                description: "Category of memory: preference (user likes/dislikes), fact (about the user), instruction (how to do things), context (situation details)",
+                enum: ["preference", "fact", "instruction", "context", "reflection"],
+                description: "Category of memory: preference (user likes/dislikes), fact (about the user), instruction (how to do things), context (situation details), reflection (lessons learned)",
             },
         },
         required: ["key", "content", "category"],
@@ -102,13 +109,54 @@ export class OrbisAgent {
     private loadedSkills = new Map<string, string>(); // sessionId → skill instructions
     private promptComposer = new PromptComposer();
     private scriptRunner = new SkillScriptRunner(getSkillsDirectory());
+    private cognitionConfig: CognitionConfig;
+    private reflectionEngine: ReflectionEngine;
+    private evaluator: SelfEvaluator;
+    private knowledgeGraph: KnowledgeGraph;
+    private planner: TaskPlanner;
+    private skillForge: SkillForge;
+    private metaCognition: MetaCognition;
 
     constructor(
         private provider: LLMProvider,
         private memory: MemoryManager,
         private plugins: PluginManager,
         private db: DatabaseClient,
-    ) {}
+    ) {
+        this.cognitionConfig = loadCognitionConfig();
+        this.reflectionEngine = new ReflectionEngine(provider, memory, this.cognitionConfig);
+        this.evaluator = new SelfEvaluator(provider, memory, db, this.cognitionConfig);
+        this.knowledgeGraph = new KnowledgeGraph(provider, db, this.cognitionConfig);
+        this.planner = new TaskPlanner(provider, this.cognitionConfig);
+        this.skillForge = new SkillForge(provider, db, this.cognitionConfig);
+        this.metaCognition = new MetaCognition(provider, memory, db, this.cognitionConfig);
+    }
+
+    /**
+     * Set the approval callback for high/critical-risk tools.
+     * This is called per-request by the WebSocket handler to wire up
+     * the approval flow to the correct client connection.
+     */
+    setApprovalHandler(handler: (toolName: string, args: Record<string, unknown>) => Promise<boolean>): void {
+        this.security.onApprovalRequired(handler);
+    }
+
+    /**
+     * Clear the approval callback (e.g., after request completes or for REST API).
+     */
+    clearApprovalHandler(): void {
+        this.security.onApprovalRequired(async () => false);
+    }
+
+    /** Run meta-cognition analysis (called by scheduler) */
+    async runMetaCognition(userId: string) {
+        return this.metaCognition.analyze(userId);
+    }
+
+    /** Get the SkillForge instance (for external use) */
+    getSkillForge() {
+        return this.skillForge;
+    }
 
     /** Create a new session */
     async createSession(userId: string, channel: SessionChannel) {
@@ -147,18 +195,37 @@ export class OrbisAgent {
     ): Promise<string> {
         const emit = onEvent || (() => {});
 
-        // Store user message
-        await this.storeMessage(sessionId, "user", userMessage);
+        // Prompt injection scan
+        const scanResult = scanUserInput(userMessage);
+        if (!scanResult.safe) {
+            agentLog.warn({ sessionId, detections: scanResult.detections }, "Prompt injection detected");
+        }
+
+        // Store user message (with PII redaction)
+        await this.storeMessage(sessionId, "user", redactPii(userMessage));
+
+        // Infer satisfaction from user's new message (async, non-blocking)
+        this.evaluator.inferSatisfaction(userMessage).catch(() => {});
 
         // Build context with semantic memory recall
         const history = await this.getHistory(sessionId);
         const memoryContext = await this.memory.buildContext(userId, userMessage);
         const pluginTools = this.plugins.toAnthropicFormat();
 
+        // Build knowledge graph context (async, but awaited for prompt)
+        const graphContext = await this.knowledgeGraph.buildGraphContext(userId, userMessage);
+
+        // Check if the message needs autonomous planning
+        const toolNames = pluginTools.map((t: any) => t.name as string);
+        const plan = this.planner.shouldPlan(userMessage)
+            ? await this.planner.createPlan(userMessage, toolNames)
+            : null;
+        const planContext = plan ? this.planner.formatPlanForPrompt(plan) : "";
+
         // Add built-in tools (skills, memory, scripts)
         const tools = [...pluginTools, LOAD_SKILL_TOOL, SAVE_MEMORY_TOOL, RUN_SCRIPT_TOOL];
 
-        // Build modular system prompt
+        // Build modular system prompt (with optional chain-of-thought reasoning)
         const skillInstructions = this.loadedSkills.get(sessionId) || "";
         const userPreferences = await this.getUserPreferences(userId);
         const systemPrompt = this.promptComposer.build({
@@ -166,6 +233,9 @@ export class OrbisAgent {
             skillInstructions,
             pluginTools: pluginTools as Record<string, unknown>[],
             userPreferences,
+            enableThinking: this.cognitionConfig.enableThinking,
+            graphContext,
+            planContext,
         });
 
         // Build message array with context compaction
@@ -173,48 +243,94 @@ export class OrbisAgent {
 
         let iteration = 0;
         let finalResponse = "";
+        let lastThinking: string | null = null;
+        const allToolCalls: ToolCallRecord[] = [];
 
-        while (iteration < MAX_ITERATIONS) {
-            iteration++;
+        try {
+            while (iteration < MAX_ITERATIONS) {
+                iteration++;
 
-            const options: ChatOptions = {
-                maxTokens: MAX_TOKENS,
-                system: systemPrompt,
-                tools: tools.length > 0 ? tools : undefined,
-            };
+                const options: ChatOptions = {
+                    maxTokens: MAX_TOKENS,
+                    system: systemPrompt,
+                    tools: tools.length > 0 ? tools : undefined,
+                };
 
-            const response = await this.provider.chat(messages, options);
+                const response = await this.provider.chat(messages, options);
 
-            // Case 1: Final answer (no tool use)
-            if (response.stop_reason === "end_turn" || response.stop_reason === "stop") {
+                // Case 1: Final answer (no tool use)
+                if (response.stop_reason === "end_turn" || response.stop_reason === "stop") {
+                    const textBlocks = response.content.filter(b => b.type === "text");
+                    const rawText = textBlocks.map(b => b.text || "").join("\n");
+
+                    // Parse thinking blocks (Layer 1: Chain-of-Thought)
+                    if (this.cognitionConfig.enableThinking) {
+                        const parsed = parseThinking(rawText);
+                        finalResponse = parsed.visibleText;
+                        lastThinking = parsed.thinking?.raw || null;
+                    } else {
+                        finalResponse = rawText;
+                    }
+                    break;
+                }
+
+                // Case 2: Tool use
+                if (response.stop_reason === "tool_use") {
+                    messages.push({ role: "assistant", content: response.content as any });
+
+                    const toolCalls = response.content.filter(b => b.type === "tool_use");
+
+                    // Execute tool calls in parallel when possible
+                    const toolResults = await this.executeToolCalls(
+                        toolCalls, sessionId, userId, emit,
+                    );
+
+                    // Track tool calls for evaluation (Layer 3)
+                    for (let i = 0; i < toolCalls.length; i++) {
+                        const result = toolResults[i];
+                        allToolCalls.push({
+                            name: toolCalls[i].name!,
+                            success: !result.is_error,
+                            error: result.is_error ? (result.content as string) : undefined,
+                        });
+                    }
+
+                    messages.push({ role: "user", content: toolResults as any });
+                    continue;
+                }
+
+                // Unexpected stop reason
                 const textBlocks = response.content.filter(b => b.type === "text");
-                finalResponse = textBlocks.map(b => b.text || "").join("\n");
+                finalResponse = textBlocks.map(b => b.text || "").join("\n") || "I encountered an issue. Please try again.";
                 break;
             }
-
-            // Case 2: Tool use
-            if (response.stop_reason === "tool_use") {
-                messages.push({ role: "assistant", content: response.content as any });
-
-                const toolCalls = response.content.filter(b => b.type === "tool_use");
-
-                // Execute tool calls in parallel when possible
-                const toolResults = await this.executeToolCalls(
-                    toolCalls, sessionId, userId, emit,
-                );
-
-                messages.push({ role: "user", content: toolResults as any });
-                continue;
-            }
-
-            // Unexpected stop reason
-            const textBlocks = response.content.filter(b => b.type === "text");
-            finalResponse = textBlocks.map(b => b.text || "").join("\n") || "I encountered an issue. Please try again.";
-            break;
+        } catch (err) {
+            // If the LLM call or tool orchestration fails, return a meaningful error
+            // instead of crashing the entire request with a 500.
+            agentLog.error({ sessionId, iteration, err }, "Agent loop error");
+            finalResponse = finalResponse || "I encountered an error while processing your request. Please try again.";
         }
 
-        // Store assistant response
-        await this.storeMessage(sessionId, "assistant", finalResponse);
+        // Store assistant response (with thinking if available)
+        await this.storeMessage(sessionId, "assistant", finalResponse, undefined, lastThinking).catch(() => {});
+
+        // Fire-and-forget: Self-Evaluation (Layer 3)
+        if (allToolCalls.length > 0) {
+            this.evaluator.evaluate(
+                sessionId, userId, userMessage, finalResponse, allToolCalls,
+            ).catch(() => {});
+        }
+
+        // Fire-and-forget: Knowledge Graph entity extraction
+        this.knowledgeGraph.extractEntities(
+            userId, userMessage, finalResponse,
+        ).catch(() => {});
+
+        // Fire-and-forget: Reflection (Layer 2)
+        const updatedHistory = await this.getHistory(sessionId);
+        this.reflectionEngine.reflect(
+            sessionId, userId, updatedHistory,
+        ).catch(() => {});
 
         return finalResponse;
     }
@@ -230,20 +346,31 @@ export class OrbisAgent {
      * 3. Prepend the summary as a system message
      * 4. Only include the most recent COMPACTION_KEEP_RECENT messages
      */
+    /** Wrap message content with security boundaries for user messages */
+    private wrapContent(h: SessionMessage): string {
+        const text = typeof h.content === "string" ? h.content : JSON.stringify(h.content);
+        return h.role === "user" ? wrapUserContent(text) : text;
+    }
+
     private async buildMessages(sessionId: string, history: SessionMessage[]): Promise<LLMMessage[]> {
-        if (history.length <= COMPACTION_THRESHOLD) {
+        // Filter out "tool" role messages — these are intermediate results already
+        // processed during the original conversation. The Anthropic API only accepts
+        // "user" and "assistant" roles. Tool context is captured in assistant messages.
+        const conversational = history.filter(h => h.role === "user" || h.role === "assistant");
+
+        if (conversational.length <= COMPACTION_THRESHOLD) {
             // No compaction needed
-            return history.map(h => ({
+            return conversational.map(h => ({
                 role: h.role as any,
-                content: typeof h.content === "string" ? h.content : JSON.stringify(h.content),
+                content: this.wrapContent(h),
             }));
         }
 
         // Check if we already have a recent summary
         const existingSummary = await this.getLatestSummary(sessionId);
         const messagesAfterSummary = existingSummary
-            ? history.filter(h => h.timestamp > new Date(existingSummary.createdAt))
-            : history;
+            ? conversational.filter(h => h.timestamp > new Date(existingSummary.createdAt))
+            : conversational;
 
         // If even after existing summary we have too many messages, generate a new summary
         if (messagesAfterSummary.length > COMPACTION_THRESHOLD) {
@@ -257,7 +384,7 @@ export class OrbisAgent {
                 { role: "assistant", content: "I understand the context from our previous conversation. How can I help you now?" },
                 ...recentMessages.map(h => ({
                     role: h.role as any,
-                    content: typeof h.content === "string" ? h.content : JSON.stringify(h.content),
+                    content: this.wrapContent(h),
                 })),
             ];
         }
@@ -269,15 +396,15 @@ export class OrbisAgent {
                 { role: "assistant", content: "I understand the context from our previous conversation. How can I help you now?" },
                 ...messagesAfterSummary.map(h => ({
                     role: h.role as any,
-                    content: typeof h.content === "string" ? h.content : JSON.stringify(h.content),
+                    content: this.wrapContent(h),
                 })),
             ];
         }
 
         // Fallback: just use all messages
-        return history.map(h => ({
+        return conversational.map(h => ({
             role: h.role as any,
-            content: typeof h.content === "string" ? h.content : JSON.stringify(h.content),
+            content: this.wrapContent(h),
         }));
     }
 
@@ -386,7 +513,7 @@ export class OrbisAgent {
 
             builtInResults.push({
                 type: "tool_result",
-                id: toolId,
+                tool_use_id: toolId,
                 content: JSON.stringify(result.data || result.error),
                 is_error: !result.success,
             });
@@ -404,67 +531,80 @@ export class OrbisAgent {
             } catch { /* fallback to env vars in plugin */ }
         }
 
-        // Execute plugin tools in parallel
+        // Execute plugin tools in parallel — each wrapped in try/catch so a
+        // single tool failure never crashes the entire agent loop.
         const pluginResultPromises = pluginCalls.map(async (call): Promise<LLMContentBlock> => {
             const toolName = call.name!;
             const toolArgs = (call.input || {}) as Record<string, unknown>;
             const toolId = call.id!;
 
-            emit({ type: "tool.started", sessionId, toolName });
+            try {
+                emit({ type: "tool.started", sessionId, toolName });
 
-            // Security check
-            const toolDef = this.plugins.getTool(toolName);
-            if (toolDef) {
-                const check = await this.security.checkTool(toolDef, toolArgs);
-                if (!check.allowed) {
-                    await this.auditLog(userId, sessionId, toolName, toolArgs, null, toolDef.riskLevel, false, check.reason);
-                    return {
-                        type: "tool_result",
-                        id: toolId,
-                        content: `Blocked: ${check.reason}`,
-                        is_error: true,
-                    };
+                // Security check
+                const toolDef = this.plugins.getTool(toolName);
+                if (toolDef) {
+                    const check = await this.security.checkTool(toolDef, toolArgs);
+                    if (!check.allowed) {
+                        await this.auditLog(userId, sessionId, toolName, toolArgs, null, toolDef.riskLevel, false, check.reason).catch(() => {});
+                        return {
+                            type: "tool_result",
+                            tool_use_id: toolId,
+                            content: `Blocked: ${check.reason}`,
+                            is_error: true,
+                        };
+                    }
                 }
+
+                // Execute with per-user email config if available
+                const context = {
+                    sessionId,
+                    userId,
+                    workspace: `/tmp/orbis-workspace/${sessionId.replace(/[^a-zA-Z0-9-]/g, "")}`,
+                    provider: this.provider.name,
+                    emailConfig: resolvedEmailConfig,
+                };
+
+                const startTime = Date.now();
+                const result = await this.plugins.execute(toolName, toolArgs, context);
+                const durationMs = Date.now() - startTime;
+
+                // Audit log (non-blocking — never break tool flow)
+                await this.auditLog(
+                    userId, sessionId, toolName, toolArgs, result,
+                    toolDef?.riskLevel || "low", true,
+                    result.success ? undefined : result.error,
+                    durationMs,
+                ).catch(() => {});
+
+                emit({ type: "tool.completed", sessionId, toolName, result });
+                await this.storeMessage(sessionId, "tool", result, toolName).catch(() => {});
+
+                const rawContent = truncate(JSON.stringify(result.data || result.error), 10000);
+                return {
+                    type: "tool_result",
+                    tool_use_id: toolId,
+                    content: sanitizeToolOutput(rawContent),
+                    is_error: !result.success,
+                };
+            } catch (err) {
+                // Catch-all: return the error to the LLM so it can respond gracefully
+                agentLog.error({ toolName, err }, "Tool execution crashed");
+                return {
+                    type: "tool_result",
+                    tool_use_id: toolId,
+                    content: `Tool "${toolName}" failed: ${(err as Error).message}`,
+                    is_error: true,
+                };
             }
-
-            // Execute with per-user email config if available
-            const context = {
-                sessionId,
-                userId,
-                workspace: `/tmp/orbis-workspace/${sessionId.replace(/[^a-zA-Z0-9-]/g, "")}`,
-                provider: this.provider.name,
-                emailConfig: resolvedEmailConfig,
-            };
-
-            const startTime = Date.now();
-            const result = await this.plugins.execute(toolName, toolArgs, context);
-            const durationMs = Date.now() - startTime;
-
-            // Audit log
-            await this.auditLog(
-                userId, sessionId, toolName, toolArgs, result,
-                toolDef?.riskLevel || "low", true,
-                result.success ? undefined : result.error,
-                durationMs,
-            );
-
-            emit({ type: "tool.completed", sessionId, toolName, result });
-            await this.storeMessage(sessionId, "tool", result, toolName);
-
-            return {
-                type: "tool_result",
-                id: toolId,
-                content: truncate(JSON.stringify(result.data || result.error), 10000),
-                is_error: !result.success,
-            };
         });
 
         const pluginResults = await Promise.all(pluginResultPromises);
 
-        // Return results in original order
+        // Return results in original order (keyed by tool_use_id)
         const resultMap = new Map<string, LLMContentBlock>();
         for (const r of [...builtInResults, ...pluginResults]) {
-            resultMap.set(r.id!, r);
+            resultMap.set(r.tool_use_id!, r);
         }
         return toolCalls.map(c => resultMap.get(c.id!)!);
     }
@@ -608,11 +748,15 @@ export class OrbisAgent {
         }
     }
 
-    private async storeMessage(sessionId: string, role: string, content: unknown, toolName?: string) {
+    private async storeMessage(sessionId: string, role: string, content: unknown, toolName?: string, thinking?: string | null) {
+        // Redact PII before persisting to database
+        const contentStr = JSON.stringify(content);
+        const redactedContent = redactPii(contentStr);
+
         await this.db.query(
-            `INSERT INTO messages (session_id, role, content, tool_name, created_at)
-             VALUES ($1, $2, $3, $4, NOW())`,
-            [sessionId, role, JSON.stringify(content), toolName || null],
+            `INSERT INTO messages (session_id, role, content, tool_name, thinking, created_at)
+             VALUES ($1, $2, $3, $4, $5, NOW())`,
+            [sessionId, role, redactedContent, toolName || null, thinking || null],
         );
     }
 

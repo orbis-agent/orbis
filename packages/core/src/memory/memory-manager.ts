@@ -12,6 +12,7 @@
 
 import type { Memory, MemoryCategory, MemoryStore } from "@orbis/shared";
 import type { DatabaseClient } from "../db/client.js";
+import { redactPii } from "../security/pii-guard.js";
 
 /** Generate an embedding vector using OpenAI's API */
 async function generateEmbedding(text: string): Promise<number[] | null> {
@@ -79,7 +80,9 @@ export class MemoryManager implements MemoryStore {
     }
 
     async set(key: string, content: string, category: MemoryCategory, userId?: string): Promise<void> {
-        const embedding = await generateEmbedding(`${key}: ${content}`);
+        // Redact PII before storing in memory
+        const safeContent = redactPii(content);
+        const embedding = await generateEmbedding(`${key}: ${safeContent}`);
 
         if (embedding) {
             await this.db.query(
@@ -87,7 +90,7 @@ export class MemoryManager implements MemoryStore {
                  VALUES ($1, $2, $3, $4, $5::vector, NOW())
                  ON CONFLICT (key, user_id) DO UPDATE SET
                     content = $2, category = $3, embedding = $5::vector, updated_at = NOW()`,
-                [key, content, category, userId || "system", vectorToSql(embedding)],
+                [key, safeContent, category, userId || "system", vectorToSql(embedding)],
             );
         } else {
             await this.db.query(
@@ -95,7 +98,7 @@ export class MemoryManager implements MemoryStore {
                  VALUES ($1, $2, $3, $4, NOW())
                  ON CONFLICT (key, user_id) DO UPDATE SET
                     content = $2, category = $3, updated_at = NOW()`,
-                [key, content, category, userId || "system"],
+                [key, safeContent, category, userId || "system"],
             );
         }
     }

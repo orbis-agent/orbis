@@ -27,6 +27,7 @@ export interface LLMContentBlock {
     type: "text" | "image" | "tool_use" | "tool_result";
     text?: string;
     id?: string;
+    tool_use_id?: string; // Required by Anthropic API for tool_result blocks
     name?: string;
     input?: Record<string, unknown>;
     source?: { type: string; media_type: string; data: string };
@@ -61,6 +62,8 @@ export type ToolCategory =
     | "analysis"
     | "automation"
     | "reporting"
+    | "files"
+    | "canvas"
     | "utility";
 
 export type RiskLevel = "low" | "medium" | "high" | "critical";
@@ -127,7 +130,8 @@ export type MemoryCategory =
     | "fact"
     | "instruction"
     | "context"
-    | "skill";
+    | "skill"
+    | "reflection";
 
 export interface MemoryStore {
     get(key: string): Promise<Memory | null>;
@@ -158,7 +162,7 @@ export interface Session {
     metadata?: Record<string, unknown>;
 }
 
-export type SessionChannel = "web" | "voice" | "telegram" | "api";
+export type SessionChannel = "web" | "voice" | "telegram" | "discord" | "whatsapp" | "slack" | "api";
 
 export interface SessionMessage {
     role: "user" | "assistant" | "tool" | "system";
@@ -240,8 +244,184 @@ export type OrbisEvent =
     | { type: "session.completed"; sessionId: string }
     | { type: "tool.started"; sessionId: string; toolName: string }
     | { type: "tool.completed"; sessionId: string; toolName: string; result: ToolResult }
+    | { type: "tool.approval_required"; sessionId: string; approvalId: string; toolName: string; toolArgs: Record<string, unknown>; riskLevel: string }
+    | { type: "tool.approval_result"; sessionId: string; approvalId: string; approved: boolean }
     | { type: "voice.speech_start"; sessionId: string }
     | { type: "voice.speech_end"; sessionId: string; transcript: string }
     | { type: "voice.tts_start"; sessionId: string }
     | { type: "voice.tts_end"; sessionId: string }
     | { type: "notification.created"; notification: Notification };
+
+// ─── Cognition Types ────────────────────────────────────
+
+export interface ThinkingBlock {
+    raw: string;
+    decomposition?: string;
+    plan?: string;
+    risks?: string;
+}
+
+export interface SelfEvaluation {
+    score: number;
+    taskType: string;
+    reasoning: string;
+    lessonsLearned: string[];
+    toolPerformance: { tool: string; success: boolean; note?: string }[];
+}
+
+export interface Reflection {
+    task: string;
+    outcome: string;
+    userInsights: string[];
+    improvements: string[];
+}
+
+export interface CognitionConfig {
+    enableThinking: boolean;
+    enableReflection: boolean;
+    enableEvaluation: boolean;
+    enableKnowledgeGraph: boolean;
+    enablePlanning: boolean;
+    enableMetaCognition: boolean;
+    enableProactive: boolean;
+    reflectionMinMessages: number;
+    evaluationThreshold: number;
+}
+
+// ─── Knowledge Graph Types ──────────────────────────────
+
+export interface Entity {
+    id: number;
+    name: string;
+    entityType: string;
+    properties: Record<string, unknown>;
+}
+
+export interface Relationship {
+    sourceId: number;
+    targetId: number;
+    relationType: string;
+    weight: number;
+}
+
+// ─── Planning Types ─────────────────────────────────────
+
+export interface PlanStep {
+    id: string;
+    description: string;
+    tool?: string;
+    args?: Record<string, unknown>;
+    dependsOn: string[];
+    status: "pending" | "running" | "completed" | "failed";
+    result?: unknown;
+}
+
+export interface TaskPlan {
+    goal: string;
+    steps: PlanStep[];
+    created: Date;
+}
+
+// ─── Hub Types (Skill Registry) ────────────────────────
+
+export interface HubSkillManifest {
+    name: string;
+    version: string;
+    description: string;
+    author: string;
+    license: string;
+    toolsRequired: string[];
+    checksum: string;
+    signature?: string;
+    downloads: number;
+    rating: number;
+    verified: boolean;
+}
+
+export interface HubSearchResult {
+    skills: HubSkillManifest[];
+    total: number;
+    page: number;
+}
+
+// ─── Multi-Agent Types ─────────────────────────────────
+
+export interface AgentIdentity {
+    id: string;
+    name: string;
+    role: string;
+    capabilities: string[];
+}
+
+export interface AgentMessage {
+    fromAgent: string;
+    toAgent: string;
+    content: string;
+    type: "request" | "response" | "delegate" | "report";
+    correlationId: string;
+    timestamp: Date;
+}
+
+export interface MultiAgentSession {
+    id: string;
+    orchestratorId: string;
+    agents: AgentIdentity[];
+    goal: string;
+    status: "active" | "completed" | "failed";
+    messages: AgentMessage[];
+    createdAt: Date;
+}
+
+// ─── Canvas Types ──────────────────────────────────────
+
+export interface CanvasDocument {
+    id: string;
+    sessionId: string;
+    title: string;
+    content: string;
+    contentType: "markdown" | "code" | "json" | "html";
+    language?: string;
+    version: number;
+    createdAt: Date;
+    updatedAt: Date;
+}
+
+export interface CanvasOperation {
+    type: "insert" | "delete" | "replace";
+    position: number;
+    content?: string;
+    length?: number;
+    userId: string;
+    timestamp: number;
+}
+
+// ─── File Types ────────────────────────────────────────
+
+export interface FileMetadata {
+    id: string;
+    name: string;
+    mimeType: string;
+    size: number;
+    path: string;
+    userId: string;
+    sessionId: string;
+    createdAt: Date;
+}
+
+// ─── Sandbox Types ─────────────────────────────────────
+
+export interface SandboxConfig {
+    enabled: boolean;
+    memoryLimitMb: number;
+    cpuLimit: number;
+    timeoutMs: number;
+    networkEnabled: boolean;
+    allowedDomains: string[];
+}
+
+export interface SandboxResult {
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    durationMs: number;
+}

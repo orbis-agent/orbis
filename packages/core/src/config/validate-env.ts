@@ -39,6 +39,13 @@ const OPTIONAL_FEATURES: OptionalFeature[] = [
     { name: "email", envVar: "SMTP_HOST", label: "Email (SMTP)" },
     { name: "search", envVar: "TAVILY_API_KEY", label: "Web search (Tavily)" },
     { name: "browser", envVar: "BROWSERLESS_TOKEN", label: "Browser automation" },
+    { name: "thinking", envVar: "COGNITION_THINKING", label: "Chain-of-thought reasoning" },
+    { name: "reflection", envVar: "COGNITION_REFLECTION", label: "Reflective memory" },
+    { name: "evaluation", envVar: "COGNITION_EVALUATION", label: "Self-evaluation" },
+    { name: "knowledgeGraph", envVar: "COGNITION_KNOWLEDGE_GRAPH", label: "Knowledge graph" },
+    { name: "planning", envVar: "COGNITION_PLANNING", label: "Autonomous planning" },
+    { name: "metacognition", envVar: "COGNITION_METACOGNITION", label: "Meta-cognition" },
+    { name: "proactive", envVar: "COGNITION_PROACTIVE", label: "Proactive engine" },
 ];
 
 // ─── Box-drawing helpers ─────────────────────────────────
@@ -139,6 +146,24 @@ export function validateEnv(): void {
             variable: "NODE_ENV",
             severity: "warn",
             message: "Not set. Defaulting to \"development\"",
+        });
+    }
+
+    // ── 6. Security ─────────────────────────────────────
+
+    if (env.NODE_ENV === "production" && !env.CORS_ORIGINS) {
+        issues.push({
+            variable: "CORS_ORIGINS",
+            severity: "warn",
+            message: "Not set in production. Cross-origin requests will be blocked.",
+        });
+    }
+
+    if (!env.EMAIL_ENCRYPTION_KEY && !env.JWT_SECRET) {
+        issues.push({
+            variable: "EMAIL_ENCRYPTION_KEY",
+            severity: "warn",
+            message: "Neither EMAIL_ENCRYPTION_KEY nor JWT_SECRET set. Email encryption unavailable.",
         });
     }
 

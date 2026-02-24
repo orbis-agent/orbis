@@ -8,7 +8,14 @@
 import type { DatabaseClient } from "../db/client.js";
 import { generateId, getProviderTemplate } from "@orbis/shared";
 
-const ENCRYPTION_KEY = process.env.EMAIL_ENCRYPTION_KEY || process.env.JWT_SECRET || "orbis-dev-key";
+const ENCRYPTION_KEY = process.env.EMAIL_ENCRYPTION_KEY || process.env.JWT_SECRET;
+
+if (!ENCRYPTION_KEY) {
+    console.error(
+        "[SECURITY] Neither EMAIL_ENCRYPTION_KEY nor JWT_SECRET is set. " +
+        "Email password encryption will fail. Set one of these before using email features.",
+    );
+}
 
 // ─── Types ─────────────────────────────────────────────
 
@@ -45,6 +52,10 @@ export class EmailConfigService {
         password: string,
         options?: { smtpHost?: string; smtpPort?: number; fromName?: string },
     ): Promise<UserEmailConfig> {
+        if (!ENCRYPTION_KEY) {
+            throw new Error("Email encryption key not configured. Set EMAIL_ENCRYPTION_KEY or JWT_SECRET.");
+        }
+
         const id = generateId("emc");
         const result = await this.db.query(
             `INSERT INTO user_email_configs (id, user_id, provider, email, encrypted_password, smtp_host, smtp_port, from_name, updated_at)
@@ -79,6 +90,10 @@ export class EmailConfigService {
 
     /** Resolve full email config with decrypted password for sending */
     async resolve(userId: string): Promise<ResolvedEmailConfig | null> {
+        if (!ENCRYPTION_KEY) {
+            throw new Error("Email encryption key not configured. Set EMAIL_ENCRYPTION_KEY or JWT_SECRET.");
+        }
+
         const result = await this.db.query(
             `SELECT provider, email, smtp_host, smtp_port, from_name,
                     pgp_sym_decrypt(encrypted_password::bytea, $2) as password

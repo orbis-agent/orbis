@@ -14,6 +14,7 @@ import cookieParser from "cookie-parser";
 import { WebSocketServer, WebSocket } from "ws";
 import { validateEnv } from "./config/validate-env.js";
 import { createServer as createHttpServer } from "http";
+import type { IncomingMessage } from "http";
 import { readdirSync, existsSync } from "fs";
 import { resolve, join } from "path";
 import { OrbisAgent } from "./agent/agent.js";
@@ -30,23 +31,58 @@ import { EmailConfigService } from "./email/email-config-service.js";
 import { createCrmRouter } from "./routes/crm.js";
 import { ProactiveEngine } from "./proactive/engine.js";
 import { logger } from "./logger.js";
+import { LoginGuard } from "./security/login-guard.js";
 
 const REFRESH_TOKEN_COOKIE = "orbis_rt";
 const REFRESH_TOKEN_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 const PORT = parseInt(process.env.PORT || "3000", 10);
+const HOST = process.env.HOST || "127.0.0.1";
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
+
+const log = logger.child({ module: "server" });
+
+// ─── Security Headers Middleware ────────────────────────
+
+function securityHeaders(_req: express.Request, res: express.Response, next: express.NextFunction): void {
+    res.header("X-Frame-Options", "DENY");
+    res.header("X-Content-Type-Options", "nosniff");
+    res.header("X-XSS-Protection", "1; mode=block");
+    res.header("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    res.header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'");
+
+    if (IS_PRODUCTION) {
+        res.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+    next();
+}
 
 // ─── CORS Middleware ────────────────────────────────────
 
 function cors(req: express.Request, res: express.Response, next: express.NextFunction): void {
-    const origin = req.headers.origin || "*";
-    const allowedOrigins = process.env.CORS_ORIGINS?.split(",") || ["*"];
-    const isAllowed = allowedOrigins.includes("*") || allowedOrigins.includes(origin);
+    const origin = req.headers.origin;
+    const corsOrigins = process.env.CORS_ORIGINS;
 
-    if (isAllowed) {
-        res.header("Access-Control-Allow-Origin", origin === "*" ? origin : origin);
-        res.header("Access-Control-Allow-Credentials", "true");
+    if (IS_PRODUCTION && !corsOrigins) {
+        // Production without CORS_ORIGINS: block cross-origin requests
+        if (origin) {
+            log.warn({ origin }, "Cross-origin request blocked — CORS_ORIGINS not configured");
+            res.status(403).json({ error: "Cross-origin requests not allowed" });
+            return;
+        }
+    } else {
+        const allowedOrigins = corsOrigins?.split(",").map(o => o.trim()) || ["*"];
+        const isAllowed = allowedOrigins.includes("*") || (origin && allowedOrigins.includes(origin));
+
+        if (isAllowed && origin) {
+            res.header("Access-Control-Allow-Origin", origin);
+            res.header("Access-Control-Allow-Credentials", "true");
+        } else if (allowedOrigins.includes("*")) {
+            res.header("Access-Control-Allow-Origin", "*");
+        }
     }
+
     res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
     res.header("Access-Control-Allow-Headers", "Content-Type, Authorization");
     res.header("Access-Control-Max-Age", "86400");
@@ -55,6 +91,36 @@ function cors(req: express.Request, res: express.Response, next: express.NextFun
         res.status(204).end();
         return;
     }
+    next();
+}
+
+// ─── Error Sanitization ─────────────────────────────────
+
+function safeError(err: unknown): { message: string; code?: string } {
+    if (IS_PRODUCTION) {
+        return { message: "Internal server error", code: "INTERNAL_ERROR" };
+    }
+    return { message: (err as Error).message || "Unknown error" };
+}
+
+// ─── Request Logging Middleware ──────────────────────────
+
+function requestLogger(req: express.Request, res: express.Response, next: express.NextFunction): void {
+    const start = Date.now();
+    const originalEnd = res.end.bind(res);
+
+    (res as any).end = function (chunk?: any, encoding?: any, cb?: any) {
+        const duration = Date.now() - start;
+        log.info({
+            method: req.method,
+            path: req.path,
+            status: res.statusCode,
+            duration,
+            ip: req.ip,
+            userId: (req as AuthenticatedRequest).userId,
+        }, `${req.method} ${req.path} ${res.statusCode} ${duration}ms`);
+        return originalEnd(chunk, encoding, cb);
+    };
     next();
 }
 
@@ -97,7 +163,9 @@ setInterval(() => {
 
 async function loadPlugins(plugins: PluginManager, scheduler: Scheduler, database: typeof db): Promise<void> {
     // Find the plugins directory relative to the core package
-    const coreDir = resolve(import.meta.url.replace("file://", ""), "../../..");
+    // import.meta.url → file:///…/packages/core/dist/server.js (or src/server.ts)
+    // Go up 2 from the file: server.js → dist → core (= packages/core)
+    const coreDir = resolve(import.meta.url.replace("file://", ""), "../..");
     const pluginsDir = resolve(coreDir, "../../plugins");
 
     if (!existsSync(pluginsDir)) {
@@ -124,11 +192,19 @@ async function loadPlugins(plugins: PluginManager, scheduler: Scheduler, databas
             const mod = await import(modulePath);
             const plugin = mod.default || mod;
 
-            // Pass dependencies to plugins that need them
-            if (plugin.name === "scheduler" && plugin.initialize) {
-                await plugin.initialize({ scheduler });
-            } else if (plugin.name === "crm" && plugin.initialize) {
-                await plugin.initialize({ db: database });
+            // Initialize plugins with their specific dependencies
+            if (plugin.initialize) {
+                if (plugin.name === "scheduler") {
+                    await plugin.initialize({ scheduler });
+                } else if (plugin.name === "crm") {
+                    await plugin.initialize({ db: database });
+                } else if (plugin.name === "desktop") {
+                    await plugin.initialize({
+                        anthropicKey: process.env.ANTHROPIC_API_KEY,
+                    });
+                } else {
+                    await plugin.initialize({});
+                }
             }
 
             await plugins.register(plugin);
@@ -144,9 +220,11 @@ export async function createServer() {
     validateEnv();
 
     const app = express();
+    app.use(securityHeaders);
     app.use(cors);
     app.use(cookieParser());
     app.use(express.json({ limit: "5mb" }));
+    app.use(requestLogger);
 
     // Initialize components
     const provider = createProvider(
@@ -156,6 +234,7 @@ export async function createServer() {
     const plugins = new PluginManager();
     const scheduler = new Scheduler(db);
     const auth = new AuthService(db);
+    const loginGuard = new LoginGuard(db);
 
     // Auto-discover and load plugins
     await loadPlugins(plugins, scheduler, db);
@@ -199,7 +278,25 @@ export async function createServer() {
 
     // HTTP server + WebSocket
     const server = createHttpServer(app);
-    const wss = new WebSocketServer({ server, path: "/ws" });
+
+    // WebSocket origin validation (production only)
+    const verifyClient = IS_PRODUCTION && process.env.CORS_ORIGINS
+        ? (info: { origin: string; req: IncomingMessage }) => {
+            const allowed = process.env.CORS_ORIGINS!.split(",").map(o => o.trim());
+            if (!allowed.includes(info.origin)) {
+                log.warn({ origin: info.origin }, "WebSocket origin rejected");
+                return false;
+            }
+            return true;
+        }
+        : undefined;
+
+    const wss = new WebSocketServer({
+        server,
+        path: "/ws",
+        maxPayload: 64 * 1024, // 64KB max message size
+        ...(verifyClient ? { verifyClient } : {}),
+    });
 
     // Track connected clients by session
     const clients = new Map<string, Set<WebSocket>>();
@@ -215,7 +312,17 @@ export async function createServer() {
         }
     }
 
-    // ─── WebSocket (authenticated) ──────────────────────
+    // ─── WebSocket (authenticated + hardened) ─────────────
+
+    const WS_RATE_LIMIT = 30; // messages per minute per connection
+    const WS_RATE_WINDOW = 60_000;
+    const APPROVAL_TIMEOUT = 60_000; // 60 seconds to approve/deny
+
+    // Pending approval requests: approvalId → { resolve, timer }
+    const pendingApprovals = new Map<string, {
+        resolve: (approved: boolean) => void;
+        timer: ReturnType<typeof setTimeout>;
+    }>();
 
     wss.on("connection", (ws, req) => {
         const url = new URL(req.url || "/", `http://${req.headers.host}`);
@@ -225,6 +332,10 @@ export async function createServer() {
         // WebSocket auth state — must authenticate via first message
         let wsUserId: string | null = null;
         let authTimeout: ReturnType<typeof setTimeout> | null = null;
+
+        // Per-connection rate limiting
+        let msgCount = 0;
+        let rateResetAt = Date.now() + WS_RATE_WINDOW;
 
         // Auto-close if not authenticated within 10 seconds
         authTimeout = setTimeout(() => {
@@ -240,6 +351,18 @@ export async function createServer() {
         });
 
         ws.on("message", async (raw) => {
+            // Rate limit check
+            const now = Date.now();
+            if (now > rateResetAt) {
+                msgCount = 0;
+                rateResetAt = now + WS_RATE_WINDOW;
+            }
+            msgCount++;
+            if (msgCount > WS_RATE_LIMIT) {
+                ws.send(JSON.stringify({ type: "error", message: "Rate limit exceeded" }));
+                return;
+            }
+
             try {
                 const msg = JSON.parse(raw.toString());
 
@@ -251,6 +374,22 @@ export async function createServer() {
                             ws.close(4001, "Invalid token");
                             return;
                         }
+
+                        // Session ownership verification
+                        try {
+                            const sessResult = await db.query(
+                                "SELECT user_id FROM sessions WHERE id = $1",
+                                [sessionId],
+                            );
+                            if (sessResult.rows.length > 0 && sessResult.rows[0].user_id !== userId) {
+                                log.warn({ userId, sessionId }, "WebSocket session ownership mismatch");
+                                ws.close(4003, "Session access denied");
+                                return;
+                            }
+                        } catch {
+                            // Fail-open: if check fails, allow connection
+                        }
+
                         wsUserId = userId;
                         if (authTimeout) clearTimeout(authTimeout);
 
@@ -264,18 +403,85 @@ export async function createServer() {
                     return;
                 }
 
+                // ─── Tool Approval Response from client ──────────
+                if (msg.type === "tool_approval") {
+                    const { approvalId, approved } = msg;
+                    const pending = pendingApprovals.get(approvalId);
+                    if (pending) {
+                        clearTimeout(pending.timer);
+                        pendingApprovals.delete(approvalId);
+                        pending.resolve(!!approved);
+                        log.info({ approvalId, approved, sessionId }, "Tool approval response received");
+                    }
+                    return;
+                }
+
                 if (msg.type === "message") {
-                    const result = await agent.processMessage(
-                        sessionId,
-                        wsUserId,
-                        msg.content,
-                        (msg.channel as SessionChannel) || "web",
-                        (event) => broadcast(sessionId, event),
-                    );
-                    ws.send(JSON.stringify({ type: "response", content: result }));
+                    // Track approved tool categories during this message.
+                    // When the user approves ANY desktop_* tool, ALL desktop_* tools
+                    // are auto-approved for the rest of this request. Same for email_*, etc.
+                    // This prevents asking permission for every keystroke in a multi-step workflow.
+                    const approvedCategories = new Set<string>();
+
+                    function getToolCategory(name: string): string {
+                        const prefix = name.split("_")[0]; // "desktop", "email", "browser", etc.
+                        return prefix;
+                    }
+
+                    agent.setApprovalHandler(async (toolName, toolArgs) => {
+                        const category = getToolCategory(toolName);
+
+                        // If this category was already approved, auto-approve
+                        if (approvedCategories.has(category)) {
+                            return true;
+                        }
+
+                        const approvalId = `appr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                        const toolDef = plugins.getTool(toolName);
+                        const riskLevel = toolDef?.riskLevel || "high";
+
+                        return new Promise<boolean>((resolve) => {
+                            const timer = setTimeout(() => {
+                                pendingApprovals.delete(approvalId);
+                                resolve(false);
+                                log.warn({ approvalId, toolName, sessionId }, "Tool approval timed out");
+                            }, APPROVAL_TIMEOUT);
+
+                            pendingApprovals.set(approvalId, { resolve: (approved: boolean) => {
+                                if (approved) {
+                                    // Approve the entire category (all desktop_*, all email_*, etc.)
+                                    approvedCategories.add(category);
+                                }
+                                resolve(approved);
+                            }, timer });
+
+                            broadcast(sessionId, {
+                                type: "tool.approval_required",
+                                sessionId,
+                                approvalId,
+                                toolName,
+                                toolArgs,
+                                riskLevel,
+                            });
+                        });
+                    });
+
+                    try {
+                        const result = await agent.processMessage(
+                            sessionId,
+                            wsUserId,
+                            msg.content,
+                            (msg.channel as SessionChannel) || "web",
+                            (event) => broadcast(sessionId, event),
+                        );
+                        ws.send(JSON.stringify({ type: "response", content: result }));
+                    } finally {
+                        agent.clearApprovalHandler();
+                    }
                 }
             } catch (err) {
-                ws.send(JSON.stringify({ type: "error", message: (err as Error).message }));
+                const errorMsg = IS_PRODUCTION ? "Processing error" : (err as Error).message;
+                ws.send(JSON.stringify({ type: "error", message: errorMsg }));
             }
         });
     });
@@ -297,8 +503,11 @@ export async function createServer() {
             res.status(201).json(user);
         } catch (err) {
             const msg = (err as Error).message;
-            const status = msg.includes("already registered") ? 409 : 500;
-            res.status(status).json({ error: msg });
+            if (msg.includes("already registered")) {
+                res.status(409).json({ error: msg });
+            } else {
+                res.status(500).json(safeError(err));
+            }
         }
     });
 
@@ -309,12 +518,35 @@ export async function createServer() {
                 res.status(400).json({ error: "Email and password are required" });
                 return;
             }
-            const result = await auth.login(email, password);
+
+            // Brute force check
+            const ip = req.ip || "unknown";
+            const attempt = await loginGuard.checkAttempt(email, ip);
+            if (!attempt.allowed) {
+                res.status(429).json({
+                    error: "Too many login attempts. Please try again later.",
+                    retryAfter: attempt.retryAfter,
+                });
+                return;
+            }
+
+            let result;
+            try {
+                result = await auth.login(email, password);
+            } catch (loginErr) {
+                // Record failed attempt
+                await loginGuard.recordFailure(email, ip);
+                res.status(401).json({ error: (loginErr as Error).message });
+                return;
+            }
+
+            // Record success (clears failed attempt count)
+            await loginGuard.recordSuccess(email, ip);
 
             // Set refresh token as httpOnly cookie (immune to XSS)
             res.cookie(REFRESH_TOKEN_COOKIE, result.tokens.refreshToken, {
                 httpOnly: true,
-                secure: process.env.NODE_ENV === "production",
+                secure: IS_PRODUCTION,
                 sameSite: "strict",
                 maxAge: REFRESH_TOKEN_MAX_AGE,
                 path: "/api/auth",
@@ -322,7 +554,7 @@ export async function createServer() {
 
             res.json(result);
         } catch (err) {
-            res.status(401).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -347,7 +579,7 @@ export async function createServer() {
 
             res.json(tokens);
         } catch (err) {
-            res.status(401).json({ error: (err as Error).message });
+            res.status(401).json({ error: "Invalid or expired refresh token" });
         }
     });
 
@@ -357,7 +589,7 @@ export async function createServer() {
             res.clearCookie(REFRESH_TOKEN_COOKIE, { path: "/api/auth" });
             res.json({ message: "Logged out successfully" });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -370,7 +602,7 @@ export async function createServer() {
             }
             res.json(user);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -406,7 +638,7 @@ export async function createServer() {
             const session = await agent.createSession(req.userId!, channel || "api");
             res.json(session);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -418,6 +650,21 @@ export async function createServer() {
                 res.status(400).json({ error: "Message content is required" });
                 return;
             }
+
+            // Verify session exists and belongs to this user
+            const session = await db.query(
+                "SELECT id, user_id FROM sessions WHERE id = $1",
+                [sessionId],
+            );
+            if (session.rows.length === 0) {
+                res.status(404).json({ error: "Session not found" });
+                return;
+            }
+            if (session.rows[0].user_id !== req.userId) {
+                res.status(403).json({ error: "Access denied" });
+                return;
+            }
+
             const result = await agent.processMessage(
                 sessionId,
                 req.userId!,
@@ -426,7 +673,7 @@ export async function createServer() {
             );
             res.json({ response: result });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -436,7 +683,7 @@ export async function createServer() {
             const messages = await agent.getHistory(sessionId);
             res.json(messages);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -451,7 +698,7 @@ export async function createServer() {
             const memories = await memory.list(req.userId!);
             res.json(memories);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -465,7 +712,7 @@ export async function createServer() {
             const results = await memory.search(query, 10, req.userId!);
             res.json(results);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -480,7 +727,7 @@ export async function createServer() {
             const metadata = result.rows[0]?.metadata || {};
             res.json(metadata.promptPreferences || {});
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -511,7 +758,7 @@ export async function createServer() {
             );
             res.json(prefs);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -522,7 +769,7 @@ export async function createServer() {
             const tasks = await scheduler.listTasks(req.userId!, req.query.status as string);
             res.json(tasks);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -531,7 +778,7 @@ export async function createServer() {
             const reminders = await scheduler.listReminders(req.userId!);
             res.json(reminders);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -547,7 +794,7 @@ export async function createServer() {
             );
             res.json(result.rows);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -560,7 +807,7 @@ export async function createServer() {
             );
             res.json({ message: "Marked as read" });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -584,7 +831,7 @@ export async function createServer() {
             const config = await emailConfigService.get(req.userId!);
             res.json(config || { configured: false });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -623,7 +870,7 @@ export async function createServer() {
             );
             res.json(config);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -647,7 +894,8 @@ export async function createServer() {
             transport.close();
             res.json({ success: true, message: "SMTP connection verified", host: resolved.host });
         } catch (err) {
-            res.status(400).json({ success: false, error: `SMTP verification failed: ${(err as Error).message}` });
+            const detail = IS_PRODUCTION ? "Connection failed" : (err as Error).message;
+            res.status(400).json({ success: false, error: `SMTP verification failed: ${detail}` });
         }
     });
 
@@ -656,7 +904,7 @@ export async function createServer() {
             await emailConfigService.delete(req.userId!);
             res.json({ message: "Email configuration deleted" });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -673,19 +921,27 @@ export async function createServer() {
             );
             res.json(result.rows);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
+    });
+
+    // ─── Global Error Handler ────────────────────────────
+
+    app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+        log.error({ err }, "Unhandled error");
+        res.status(500).json(safeError(err));
     });
 
     // ─── Start Server ───────────────────────────────────
 
-    server.listen(PORT, () => {
+    server.listen(PORT, HOST, () => {
         logger.info({
+            host: HOST,
             port: PORT,
             provider: provider.name,
             model: provider.model,
             plugins: plugins.listTools().length,
-        }, "Orbis core server started");
+        }, `Orbis core server started on ${HOST}:${PORT}`);
     });
 
     // ─── Graceful Shutdown ──────────────────────────────
@@ -725,7 +981,9 @@ export async function createServer() {
 }
 
 // Auto-start if run directly
-const isMain = process.argv[1]?.endsWith("index.js") || process.argv[1]?.endsWith("server.js");
+const entry = process.argv[1] || "";
+const isMain = entry.endsWith("index.js") || entry.endsWith("server.js")
+    || entry.endsWith("index.ts") || entry.endsWith("server.ts");
 if (isMain) {
     createServer();
 }

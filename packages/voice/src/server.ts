@@ -15,6 +15,7 @@ import type { TTSAdapter } from "./tts/adapter.js";
 import type { AudioChunk } from "@orbis/shared";
 
 const VOICE_PORT = parseInt(process.env.VOICE_PORT || "3001", 10);
+const VOICE_HOST = process.env.HOST || "127.0.0.1";
 const CORE_WS_URL = process.env.CORE_WS_URL || "ws://localhost:3000/ws";
 
 interface VoiceSession {
@@ -187,9 +188,9 @@ export class VoiceServer {
             });
         });
 
-        server.listen(VOICE_PORT, () => {
-            console.log(`[VOICE] Voice server running on port ${VOICE_PORT}`);
-            console.log(`[VOICE] WebSocket: ws://localhost:${VOICE_PORT}/voice`);
+        server.listen(VOICE_PORT, VOICE_HOST, () => {
+            console.log(`[VOICE] Voice server running on ${VOICE_HOST}:${VOICE_PORT}`);
+            console.log(`[VOICE] WebSocket: ws://${VOICE_HOST}:${VOICE_PORT}/voice`);
         });
     }
 }

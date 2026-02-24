@@ -1,6 +1,7 @@
 import React, { useState, Suspense, lazy } from "react";
 import { Orb } from "../components/orb/Orb.js";
 import { Chat } from "../components/chat/Chat.js";
+import { ToolApproval } from "../components/chat/ToolApproval.js";
 import { useVoice } from "../hooks/useVoice.js";
 import { useAgent } from "../hooks/useAgent.js";
 import { useAuth } from "../auth/AuthContext.js";
@@ -13,7 +14,7 @@ const DealsPage = lazy(() => import("../pages/DealsPage.js").then(m => ({ defaul
 
 export function App() {
     const [view, setView] = useState<View>("agent");
-    const [mode, setMode] = useState<"voice" | "text">("voice");
+    const [mode, setMode] = useState<"voice" | "text">("text");
     const { user, logout } = useAuth();
     const agent = useAgent();
     const voice = useVoice(agent.sessionId);
@@ -100,7 +101,7 @@ function AgentView({
                 fontSize: "14px",
                 textAlign: "center",
             }}>
-                {voice.state === "idle" && "Click the orb to start talking"}
+                {voice.state === "idle" && (voice.isAvailable ? "Click the orb to start talking" : "Voice server offline — use text mode")}
                 {voice.state === "listening" && "Listening..."}
                 {voice.state === "processing" && "Thinking..."}
                 {voice.state === "speaking" && "Speaking..."}
@@ -119,16 +120,18 @@ function AgentView({
                 gap: 12,
             }}>
                 <button
-                    onClick={() => setMode("voice")}
+                    onClick={() => voice.isAvailable && setMode("voice")}
                     style={{
                         padding: "8px 16px",
                         background: mode === "voice" ? "#58a6ff" : "#21262d",
                         color: mode === "voice" ? "#0d1117" : "#8b949e",
                         border: "1px solid #30363d",
                         borderRadius: 8,
-                        cursor: "pointer",
+                        cursor: voice.isAvailable ? "pointer" : "not-allowed",
                         fontSize: 14,
+                        opacity: voice.isAvailable ? 1 : 0.4,
                     }}
+                    title={voice.isAvailable ? undefined : "Voice server not running"}
                 >
                     Voice
                 </button>
@@ -164,6 +167,17 @@ function AgentView({
                         isLoading={agent.isLoading}
                     />
                 </div>
+            )}
+
+            {/* Tool Approval Dialog */}
+            {agent.pendingApproval && (
+                <ToolApproval
+                    approvalId={agent.pendingApproval.approvalId}
+                    toolName={agent.pendingApproval.toolName}
+                    toolArgs={agent.pendingApproval.toolArgs}
+                    riskLevel={agent.pendingApproval.riskLevel}
+                    onRespond={agent.respondToApproval}
+                />
             )}
         </div>
     );

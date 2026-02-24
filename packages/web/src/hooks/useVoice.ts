@@ -21,6 +21,7 @@ interface UseVoiceReturn {
     state: VoiceState;
     isListening: boolean;
     isSpeaking: boolean;
+    isAvailable: boolean;
     transcript: string;
     start: () => Promise<void>;
     stop: () => void;
@@ -30,22 +31,42 @@ interface UseVoiceReturn {
 export function useVoice(sessionId: string | null): UseVoiceReturn {
     const [state, setState] = useState<VoiceState>("idle");
     const [transcript, setTranscript] = useState("");
+    const [available, setAvailable] = useState(true);
     const wsRef = useRef<WebSocket | null>(null);
     const streamRef = useRef<MediaStream | null>(null);
     const processorRef = useRef<ScriptProcessorNode | null>(null);
     const audioContextRef = useRef<AudioContext | null>(null);
     const audioQueueRef = useRef<AudioBuffer[]>([]);
 
+    // Check if voice server is reachable (once on mount)
+    useEffect(() => {
+        const controller = new AbortController();
+        fetch("/voice", { method: "GET", signal: controller.signal })
+            .then(res => setAvailable(res.ok))
+            .catch(() => setAvailable(false));
+        return () => controller.abort();
+    }, []);
+
     const start = useCallback(async () => {
         if (!sessionId) return;
+        if (!available) {
+            console.warn("Voice server not available — use text mode");
+            return;
+        }
 
         const token = getAccessToken();
         if (!token) return;
 
         // Get microphone access
-        const stream = await navigator.mediaDevices.getUserMedia({
-            audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true },
-        });
+        let stream: MediaStream;
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({
+                audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true },
+            });
+        } catch {
+            console.warn("Microphone access denied");
+            return;
+        }
         streamRef.current = stream;
 
         // Set up audio processing
@@ -102,8 +123,13 @@ export function useVoice(sessionId: string | null): UseVoiceReturn {
         };
 
         ws.onclose = () => setState("idle");
-        ws.onerror = () => setState("idle");
-    }, [sessionId]);
+        ws.onerror = () => {
+            setState("idle");
+            setAvailable(false);
+            // Clean up microphone on error
+            stream.getTracks().forEach(t => t.stop());
+        };
+    }, [sessionId, available]);
 
     const stop = useCallback(() => {
         // Stop microphone
@@ -130,6 +156,7 @@ export function useVoice(sessionId: string | null): UseVoiceReturn {
         state,
         isListening: state === "listening",
         isSpeaking: state === "speaking",
+        isAvailable: available,
         transcript,
         start,
         stop,

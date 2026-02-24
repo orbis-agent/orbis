@@ -1,0 +1,34 @@
+{
+  "appId": "com.orbis.agent",
+  "productName": "Orbis",
+  "directories": {
+    "output": "out"
+  },
+  "files": [
+    "dist/**/*"
+  ],
+  "extraResources": [
+    {
+      "from": "../web/public/icons/orbis-192.png",
+      "to": "icon.png"
+    }
+  ],
+  "mac": {
+    "category": "public.app-category.productivity",
+    "icon": "../web/public/icons/orbis-512.png",
+    "target": ["dmg", "zip"]
+  },
+  "win": {
+    "target": ["nsis", "portable"],
+    "icon": "../web/public/icons/orbis-512.png"
+  },
+  "linux": {
+    "target": ["AppImage", "deb"],
+    "icon": "../web/public/icons/orbis-512.png",
+    "category": "Utility"
+  },
+  "protocols": {
+    "name": "Orbis",
+    "schemes": ["orbis"]
+  }
+}

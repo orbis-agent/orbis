@@ -2,7 +2,7 @@
 -- Auto-runs on first docker compose up via PostgreSQL init scripts
 
 -- ─── Extensions ─────────────────────────────────────────
-CREATE EXTENSION IF NOT EXISTS pgvector;
+CREATE EXTENSION IF NOT EXISTS vector;  -- pgvector extension
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- ─── Users ──────────────────────────────────────────────

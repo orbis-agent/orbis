@@ -1,0 +1,193 @@
+/**
+ * @orbis/slack — Slack Bot integration for Orbis.
+ *
+ * Features:
+ * - Direct messages → Core agent → Response
+ * - @mentions in channels → Thread-based response
+ * - Slash commands: /orbis, /orbis-tools
+ * - Thread-aware sessions (one agent session per Slack thread)
+ * - Block Kit formatting for rich responses
+ *
+ * Uses @slack/bolt for clean, event-driven Slack app development.
+ */
+
+import pkg from "@slack/bolt";
+const { App } = pkg;
+
+const SLACK_BOT_TOKEN = process.env.SLACK_BOT_TOKEN;
+const SLACK_APP_TOKEN = process.env.SLACK_APP_TOKEN; // For Socket Mode
+const SLACK_SIGNING_SECRET = process.env.SLACK_SIGNING_SECRET || "";
+const CORE_API_URL = process.env.CORE_API_URL || "http://localhost:3000";
+
+if (!SLACK_BOT_TOKEN) {
+    console.error("[SLACK] SLACK_BOT_TOKEN not set");
+    process.exit(1);
+}
+
+// Session tracking: threadTs or channelId → sessionId
+const sessions = new Map<string, string>();
+
+// ─── Slack App ──────────────────────────────────────────
+
+const app = new App({
+    token: SLACK_BOT_TOKEN,
+    ...(SLACK_APP_TOKEN
+        ? { socketMode: true, appToken: SLACK_APP_TOKEN }
+        : { signingSecret: SLACK_SIGNING_SECRET }),
+});
+
+// ─── Core API Helpers ───────────────────────────────────
+
+async function getOrCreateSession(contextId: string, userId: string): Promise<string> {
+    const existing = sessions.get(contextId);
+    if (existing) return existing;
+
+    const res = await fetch(`${CORE_API_URL}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: `sl_${userId}`, channel: "slack" }),
+    });
+    const data: any = await res.json();
+    sessions.set(contextId, data.id);
+    return data.id;
+}
+
+async function sendToAgent(sessionId: string, userId: string, content: string): Promise<string> {
+    const res = await fetch(`${CORE_API_URL}/api/sessions/${sessionId}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: `sl_${userId}`, content }),
+    });
+    const data: any = await res.json();
+    return data.response || "No response";
+}
+
+function splitMessage(text: string, maxLength: number = 3000): string[] {
+    const chunks: string[] = [];
+    let remaining = text;
+    while (remaining.length > 0) {
+        if (remaining.length <= maxLength) {
+            chunks.push(remaining);
+            break;
+        }
+        let splitIndex = remaining.lastIndexOf("\n", maxLength);
+        if (splitIndex === -1 || splitIndex < maxLength / 2) {
+            splitIndex = remaining.lastIndexOf(" ", maxLength);
+        }
+        if (splitIndex === -1) splitIndex = maxLength;
+        chunks.push(remaining.substring(0, splitIndex));
+        remaining = remaining.substring(splitIndex).trimStart();
+    }
+    return chunks;
+}
+
+// ─── Message Handler (DMs + Mentions) ───────────────────
+
+app.event("message", async ({ event, say }) => {
+    // Skip bot messages and message_changed events
+    if ("bot_id" in event) return;
+    if (event.subtype) return;
+    if (!("text" in event) || !event.text) return;
+
+    const text = event.text.replace(/<@[A-Z0-9]+>/g, "").trim();
+    if (!text) return;
+
+    const userId = event.user!;
+    // Use thread_ts for threaded conversations, channel for DMs
+    const contextId = event.thread_ts || event.ts;
+    const threadTs = event.thread_ts || event.ts;
+
+    try {
+        const sessionId = await getOrCreateSession(contextId, userId);
+        const response = await sendToAgent(sessionId, userId, text);
+
+        const chunks = splitMessage(response);
+        for (const chunk of chunks) {
+            await say({ text: chunk, thread_ts: threadTs });
+        }
+    } catch (err) {
+        console.error("[SLACK] Error:", (err as Error).message);
+        await say({
+            text: "An error occurred. Please try again.",
+            thread_ts: threadTs,
+        }).catch(() => {});
+    }
+});
+
+// ─── App Mention Handler ────────────────────────────────
+
+app.event("app_mention", async ({ event, say }) => {
+    const text = event.text.replace(/<@[A-Z0-9]+>/g, "").trim();
+    if (!text) return;
+
+    const userId = event.user || "unknown";
+    const contextId = event.thread_ts ?? event.ts;
+    const threadTs = event.thread_ts ?? event.ts;
+
+    try {
+        const sessionId = await getOrCreateSession(contextId!, userId);
+        const response = await sendToAgent(sessionId, userId, text);
+
+        const chunks = splitMessage(response);
+        for (const chunk of chunks) {
+            await say({ text: chunk, thread_ts: threadTs });
+        }
+    } catch (err) {
+        console.error("[SLACK] Mention error:", (err as Error).message);
+        await say({
+            text: "An error occurred. Please try again.",
+            thread_ts: threadTs,
+        }).catch(() => {});
+    }
+});
+
+// ─── Slash Commands ─────────────────────────────────────
+
+app.command("/orbis", async ({ command, ack, respond }) => {
+    await ack();
+
+    const userId = command.user_id;
+    const text = command.text.trim();
+
+    if (!text) {
+        await respond("Usage: `/orbis <your question>`\nExample: `/orbis What's the weather in Miami?`");
+        return;
+    }
+
+    const contextId = `cmd_${command.channel_id}_${Date.now()}`;
+
+    try {
+        const sessionId = await getOrCreateSession(contextId, userId);
+        const response = await sendToAgent(sessionId, userId, text);
+
+        const chunks = splitMessage(response);
+        await respond(chunks[0]);
+        // Follow-ups would need the response_url for additional messages
+    } catch {
+        await respond("An error occurred. Please try again.");
+    }
+});
+
+app.command("/orbis-tools", async ({ ack, respond }) => {
+    await ack();
+
+    try {
+        const res = await fetch(`${CORE_API_URL}/api/tools`);
+        const tools = (await res.json()) as any[];
+        const list = tools.slice(0, 30).map(t => `\`${t.name}\` — ${t.description}`).join("\n");
+        await respond(`*Available tools (${tools.length}):*\n${list}`);
+    } catch {
+        await respond("Could not fetch tools. Is the core server running?");
+    }
+});
+
+// ─── Start ──────────────────────────────────────────────
+
+(async () => {
+    const port = parseInt(process.env.SLACK_PORT || "3003", 10);
+    await app.start(port);
+    console.log(`[SLACK] Orbis Slack bot running (port ${port})`);
+})();
+
+process.on("SIGINT", async () => { await app.stop(); process.exit(0); });
+process.on("SIGTERM", async () => { await app.stop(); process.exit(0); });

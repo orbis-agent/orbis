@@ -12,7 +12,10 @@ export { MemoryManager } from "./memory/memory-manager.js";
 export { Scheduler } from "./scheduler/scheduler.js";
 export { createProvider } from "./providers/factory.js";
 export { SecurityGate } from "./security/gate.js";
-export { AuthService, requireAuth, requireAdmin } from "./auth/auth.js";
+export { LoginGuard } from "./security/login-guard.js";
+export { redactPii, containsPii } from "./security/pii-guard.js";
+export { scanUserInput, wrapUserContent, sanitizeToolOutput } from "./security/prompt-guard.js";
+export { AuthService, requireAuth, requireAdmin, validatePasswordComplexity } from "./auth/auth.js";
 export type { AuthUser, TokenPair, AuthenticatedRequest } from "./auth/auth.js";
 export { loadSkill, listSkills, setSkillsDirectory } from "./skills/loader.js";
 export { PromptComposer } from "./prompts/composer.js";
@@ -22,3 +25,16 @@ export type { UserEmailConfig, ResolvedEmailConfig } from "./email/email-config-
 export { logger } from "./logger.js";
 export type { Logger } from "./logger.js";
 export { createServer } from "./server.js";
+export {
+    loadCognitionConfig, parseThinking, ReflectionEngine, SelfEvaluator,
+    KnowledgeGraph, TaskPlanner, SkillForge, MetaCognition,
+    ProactiveEngine, WorkspaceLearning,
+} from "./cognition/index.js";
+export type { ParsedThinking, ToolCallRecord, MetaInsight, ProactiveSuggestion } from "./cognition/index.js";
+
+// ─── New Features ───────────────────────────────────────
+export { OrbisHub } from "./hub/orbis-hub.js";
+export { MultiAgentOrchestrator } from "./agent/multi-agent.js";
+export type { AgentConfig, DelegationPlan } from "./agent/multi-agent.js";
+export { Sandbox } from "./security/sandbox.js";
+export { onCanvasChange, liveCanvasPlugin } from "./canvas/live-canvas.js";

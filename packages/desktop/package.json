@@ -1,0 +1,27 @@
+{
+  "name": "@orbis/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main.js",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/main.ts",
+    "start": "electron dist/main.js",
+    "package": "electron-builder --config electron-builder.json",
+    "typecheck": "tsc --noEmit",
+    "clean": "rm -rf dist out",
+    "lint": "eslint src/"
+  },
+  "dependencies": {
+    "@orbis/shared": "*",
+    "electron-updater": "^6.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}

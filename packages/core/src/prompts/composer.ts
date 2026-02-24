@@ -17,6 +17,10 @@ export interface PromptContext {
     skillInstructions: string;
     pluginTools: Record<string, unknown>[];
     userPreferences?: UserPromptPreferences;
+    enableThinking?: boolean;
+    graphContext?: string;
+    planContext?: string;
+    workspaceContext?: string;
 }
 
 export interface UserPromptPreferences {
@@ -57,6 +61,14 @@ export class PromptComposer {
         // 3. Rules (static)
         sections.push(this.loadModule("rules"));
 
+        // 3.2. Security rules (static — prompt injection defense)
+        sections.push(this.loadModule("security"));
+
+        // 3.5. Reasoning (conditional — chain-of-thought)
+        if (context.enableThinking) {
+            sections.push(this.loadModule("reasoning"));
+        }
+
         // 4. Tools (dynamic)
         const toolsSection = this.buildToolsSection(context.pluginTools);
         if (toolsSection) sections.push(toolsSection);
@@ -72,6 +84,22 @@ export class PromptComposer {
         // 7. Memory (dynamic)
         if (context.memoryContext.trim()) {
             sections.push(context.memoryContext);
+        }
+
+        // 7.5. Knowledge Graph (dynamic)
+        if (context.graphContext?.trim()) {
+            sections.push(context.graphContext);
+        }
+
+        // 7.7. Task Plan (dynamic — autonomous planning)
+        if (context.planContext?.trim()) {
+            sections.push(this.loadModule("planning"));
+            sections.push(context.planContext);
+        }
+
+        // 7.9. Workspace Intelligence (cross-user learning)
+        if (context.workspaceContext?.trim()) {
+            sections.push(context.workspaceContext);
         }
 
         // 8. Date

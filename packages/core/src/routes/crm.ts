@@ -11,6 +11,15 @@ import type { DatabaseClient } from "../db/client.js";
 import type { AuthenticatedRequest } from "../auth/auth.js";
 import { generateId } from "@orbis/shared";
 
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
+
+function safeError(err: unknown): { error: string } {
+    if (IS_PRODUCTION) {
+        return { error: "Internal server error" };
+    }
+    return { error: (err as Error).message || "Unknown error" };
+}
+
 export function createCrmRouter(db: DatabaseClient): Router {
     const router = Router();
 
@@ -63,7 +72,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
                 offset,
             });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -102,7 +111,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
                 deals: deals.rows,
             });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -125,7 +134,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
 
             res.status(201).json({ id, name, email, phone, company, tags: tagArray, status: status || "active" });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -166,7 +175,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
 
             res.json(result.rows[0]);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -182,7 +191,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
             }
             res.json({ message: "Contact deleted" });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -208,7 +217,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
             const result = await db.query(sql, params);
             res.json({ appointments: result.rows });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -232,7 +241,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
 
             res.status(201).json({ id, title, start_at: startAt, end_at: endAt, contact_id, status: "scheduled" });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -269,7 +278,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
 
             res.json(result.rows[0]);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -294,7 +303,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
             const result = await db.query(sql, params);
             res.json({ invoices: result.rows });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -334,7 +343,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
 
             res.status(201).json({ id, invoiceNumber, items: processedItems, subtotal, taxAmount, total, currency: currency || "USD", status: "draft" });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -370,7 +379,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
 
             res.json(result.rows[0]);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -394,7 +403,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
             const result = await db.query(sql, params);
             res.json({ deals: result.rows });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -416,7 +425,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
 
             res.status(201).json({ id, title, value: value || 0, stage: stage || "lead" });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -452,7 +461,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
 
             res.json(result.rows[0]);
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 
@@ -486,7 +495,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
                 pipeline,
             });
         } catch (err) {
-            res.status(500).json({ error: (err as Error).message });
+            res.status(500).json(safeError(err));
         }
     });
 

@@ -13,15 +13,13 @@ export class PluginManager {
     private plugins = new Map<string, OrbisPlugin>();
     private toolToPlugin = new Map<string, string>();  // toolName → pluginName
 
-    /** Register a plugin and its tools */
+    /** Register a plugin and its tools.
+     *  NOTE: initialize() is NOT called here — the caller (loadPlugins in server.ts)
+     *  is responsible for calling initialize() with the correct config/dependencies
+     *  before registering. Calling it again with {} would overwrite plugin state. */
     async register(plugin: OrbisPlugin): Promise<void> {
         if (this.plugins.has(plugin.name)) {
             console.warn(`[PLUGINS] Plugin "${plugin.name}" already registered, replacing...`);
-        }
-
-        // Initialize if needed
-        if (plugin.initialize) {
-            await plugin.initialize({});
         }
 
         this.plugins.set(plugin.name, plugin);
