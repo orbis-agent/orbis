@@ -13,6 +13,7 @@
 import type { Memory, MemoryCategory, MemoryStore } from "@orbis/shared";
 import type { DatabaseClient } from "../db/client.js";
 import { redactPii } from "../security/pii-guard.js";
+import { eventBus } from "../events/event-bus.js";
 
 /** Generate an embedding vector using OpenAI's API */
 async function generateEmbedding(text: string): Promise<number[] | null> {
@@ -80,8 +81,8 @@ export class MemoryManager implements MemoryStore {
     }
 
     async set(key: string, content: string, category: MemoryCategory, userId?: string): Promise<void> {
-        // Redact PII before storing in memory
-        const safeContent = redactPii(content);
+        // Redact financial PII (SSN, cards) but keep emails/phones for agent functionality
+        const safeContent = redactPii(content, "storage");
         const embedding = await generateEmbedding(`${key}: ${safeContent}`);
 
         if (embedding) {
@@ -101,6 +102,8 @@ export class MemoryManager implements MemoryStore {
                 [key, safeContent, category, userId || "system"],
             );
         }
+
+        eventBus.emit({ type: "memory.stored", userId: userId || "system", key, category });
     }
 
     /**

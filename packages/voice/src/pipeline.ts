@@ -21,7 +21,8 @@ export interface PipelineConfig {
     tts: TTSAdapter;
     vad: VADAdapter;
     language: string;
-    onTranscript: (text: string) => Promise<string>;  // Send to agent, get response
+    /** Send transcript to agent. Optional onTextDelta callback for streaming TTS. */
+    onTranscript: (text: string, onTextDelta?: (delta: string) => void) => Promise<string>;
     onSpeechStart?: () => void;
     onSpeechEnd?: () => void;
     onTTSStart?: () => void;
@@ -114,7 +115,52 @@ export class VoicePipeline extends EventEmitter {
         }
     }
 
-    /** Process a complete utterance: STT → Agent → TTS */
+    /** Detect a sentence boundary for streaming TTS */
+    private detectSentenceBoundary(text: string): { sentence: string; remainder: string } | null {
+        // Match sentence-ending punctuation followed by whitespace
+        const match = text.match(/([.!?])\s+/);
+        if (match && match.index !== undefined) {
+            const end = match.index + 1; // include the punctuation
+            return {
+                sentence: text.substring(0, end).trim(),
+                remainder: text.substring(end).trim(),
+            };
+        }
+
+        // Match double newline (paragraph break)
+        const nlMatch = text.match(/\n\n/);
+        if (nlMatch && nlMatch.index !== undefined) {
+            return {
+                sentence: text.substring(0, nlMatch.index).trim(),
+                remainder: text.substring(nlMatch.index + 2).trim(),
+            };
+        }
+
+        // Force break at 500 chars to avoid long silence
+        if (text.length > 500) {
+            // Find the last space before 500 chars
+            const breakPoint = text.lastIndexOf(" ", 500);
+            const idx = breakPoint > 200 ? breakPoint : 500;
+            return {
+                sentence: text.substring(0, idx).trim(),
+                remainder: text.substring(idx).trim(),
+            };
+        }
+
+        return null;
+    }
+
+    /** Speak a sentence via TTS, respecting interrupts */
+    private async speakSentence(sentence: string): Promise<void> {
+        if (!this.isSpeaking || !sentence) return;
+        console.log(`[VOICE] TTS sentence: "${sentence.substring(0, 60)}..."`);
+        await this.config.tts.speak(sentence, this.config.language, (audioChunk) => {
+            if (!this.isSpeaking) return; // Interrupted
+            this.emit("audio_out", audioChunk);
+        });
+    }
+
+    /** Process a complete utterance: STT → Agent → streaming TTS */
     private async processUtterance(chunks: AudioChunk[]): Promise<void> {
         this.state = "processing";
         this.emit("state", this.state);
@@ -131,22 +177,58 @@ export class VoicePipeline extends EventEmitter {
             console.log(`[VOICE] Transcript: "${transcript}"`);
             this.emit("transcript", transcript);
 
-            // Agent: Text → Response
-            const response = await this.config.onTranscript(transcript);
+            // Streaming TTS state
+            let textBuffer = "";
+            let ttsStarted = false;
+            let ttsQueue: Promise<void> = Promise.resolve();
+
+            const startTTSIfNeeded = () => {
+                if (!ttsStarted) {
+                    ttsStarted = true;
+                    this.state = "speaking";
+                    this.isSpeaking = true;
+                    this.emit("state", this.state);
+                    this.config.onTTSStart?.();
+                    this.emit("tts_start");
+                }
+            };
+
+            // Delta handler — accumulate text, speak on sentence boundaries
+            const onDelta = (delta: string) => {
+                if (!this.isSpeaking && ttsStarted) return; // Interrupted
+                textBuffer += delta;
+
+                // Check for sentence boundaries and queue TTS
+                let boundary = this.detectSentenceBoundary(textBuffer);
+                while (boundary) {
+                    const sentence = boundary.sentence;
+                    textBuffer = boundary.remainder;
+                    startTTSIfNeeded();
+                    // Chain TTS calls sequentially
+                    ttsQueue = ttsQueue.then(() => this.speakSentence(sentence));
+                    boundary = this.detectSentenceBoundary(textBuffer);
+                }
+            };
+
+            // Agent: Text → Response (with streaming deltas)
+            const response = await this.config.onTranscript(transcript, onDelta);
             console.log(`[VOICE] Response: "${response.substring(0, 100)}..."`);
             this.emit("response", response);
 
-            // TTS: Response → Audio
-            this.state = "speaking";
-            this.isSpeaking = true;
-            this.emit("state", this.state);
-            this.config.onTTSStart?.();
-            this.emit("tts_start");
+            // Speak any remaining buffered text
+            if (textBuffer.trim()) {
+                startTTSIfNeeded();
+                ttsQueue = ttsQueue.then(() => this.speakSentence(textBuffer.trim()));
+            }
 
-            await this.config.tts.speak(response, this.config.language, (audioChunk) => {
-                if (!this.isSpeaking) return; // Interrupted
-                this.emit("audio_out", audioChunk);
-            });
+            // If no deltas arrived (non-streaming fallback), speak the full response
+            if (!ttsStarted) {
+                startTTSIfNeeded();
+                ttsQueue = ttsQueue.then(() => this.speakSentence(response));
+            }
+
+            // Wait for all TTS to finish
+            await ttsQueue;
 
             // Done speaking — cooldown before listening again
             this.isSpeaking = false;

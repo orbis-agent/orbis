@@ -27,10 +27,12 @@ import { loadSkill, listSkills, getSkillsDirectory } from "../skills/loader.js";
 import { SkillScriptRunner } from "../skills/runner.js";
 import { PromptComposer, type UserPromptPreferences } from "../prompts/composer.js";
 import { EmailConfigService } from "../email/email-config-service.js";
+import type { KnowledgeBaseManager } from "../knowledge/knowledge-base.js";
 import { generateId, truncate } from "@orbis/shared";
 import { loadCognitionConfig, parseThinking, ReflectionEngine, SelfEvaluator, KnowledgeGraph, TaskPlanner, SkillForge, MetaCognition, WorkspaceLearning } from "../cognition/index.js";
 import type { ToolCallRecord } from "../cognition/index.js";
 import { logger } from "../logger.js";
+import { eventBus } from "../events/event-bus.js";
 
 const agentLog = logger.child({ module: "agent" });
 
@@ -104,6 +106,36 @@ const RUN_SCRIPT_TOOL = {
     },
 };
 
+/** Built-in tool: query_knowledge_base — semantic search over user-uploaded documents */
+const QUERY_KB_TOOL = {
+    name: "query_knowledge_base",
+    description: "Search the user's knowledge base for relevant information. Use this when the user asks about their brand, content strategy, SOPs, video structure, tone of voice, or any domain-specific knowledge they've uploaded.",
+    input_schema: {
+        type: "object",
+        properties: {
+            query: {
+                type: "string",
+                description: "The search query describing what information you need",
+            },
+        },
+        required: ["query"],
+    },
+};
+
+/** Tracks desktop automation state to detect mismatches and missing verifications */
+interface DesktopActionTracker {
+    lastFrontmostApp: string | null;
+    actionsSinceVerify: number;
+    expectedApp: string | null;
+}
+
+const DESKTOP_ACTION_TOOLS = new Set([
+    "desktop_open_app", "desktop_close_app", "desktop_keystroke",
+    "desktop_click", "desktop_type_text", "desktop_find_element",
+]);
+const DESKTOP_VERIFY_TOOLS = new Set(["desktop_read_screen", "desktop_list_windows"]);
+const DESKTOP_ALL_TOOLS = new Set([...DESKTOP_ACTION_TOOLS, ...DESKTOP_VERIFY_TOOLS, "desktop_screenshot", "desktop_run_applescript"]);
+
 export class OrbisAgent {
     private security = new SecurityGate();
     private loadedSkills = new Map<string, string>(); // sessionId → skill instructions
@@ -117,12 +149,15 @@ export class OrbisAgent {
     private skillForge: SkillForge;
     private metaCognition: MetaCognition;
     private workspaceLearning: WorkspaceLearning;
+    /** Per-session desktop action tracking for visual verification guard */
+    private desktopTrackers = new Map<string, DesktopActionTracker>();
 
     constructor(
         private provider: LLMProvider,
         private memory: MemoryManager,
         private plugins: PluginManager,
         private db: DatabaseClient,
+        private knowledgeBase?: KnowledgeBaseManager,
     ) {
         this.cognitionConfig = loadCognitionConfig();
         this.reflectionEngine = new ReflectionEngine(provider, memory, this.cognitionConfig);
@@ -199,8 +234,13 @@ export class OrbisAgent {
         userMessage: string,
         _channel: SessionChannel,
         onEvent?: (event: OrbisEvent) => void,
+        onTextDelta?: (text: string) => void,
+        visionFrame?: Buffer,
     ): Promise<string> {
-        const emit = onEvent || (() => {});
+        const emit = (event: OrbisEvent) => {
+            eventBus.emit(event);
+            if (onEvent) onEvent(event);
+        };
 
         // Prompt injection scan
         const scanResult = scanUserInput(userMessage);
@@ -208,11 +248,22 @@ export class OrbisAgent {
             agentLog.warn({ sessionId, detections: scanResult.detections }, "Prompt injection detected");
         }
 
-        // Store user message (with PII redaction)
-        await this.storeMessage(sessionId, "user", redactPii(userMessage));
+        // Store user message (redact financial PII but keep emails/phones the agent needs)
+        await this.storeMessage(sessionId, "user", redactPii(userMessage, "storage"));
+
+        // Load user metadata once — used for both prompt prefs and cognition config
+        const userMetadata = await this.getUserMetadata(userId);
+        const userCognitionConfig = this.getCognitionConfig(userMetadata);
+
+        // Create per-request cognition instances with user's config
+        const evaluator = new SelfEvaluator(this.provider, this.memory, this.db, userCognitionConfig);
+        const knowledgeGraph = new KnowledgeGraph(this.provider, this.db, userCognitionConfig);
+        const reflectionEngine = new ReflectionEngine(this.provider, this.memory, userCognitionConfig);
+        const planner = new TaskPlanner(this.provider, userCognitionConfig);
+        const workspaceLearning = new WorkspaceLearning(this.provider, this.db, userCognitionConfig);
 
         // Infer satisfaction from user's new message (async, non-blocking)
-        this.evaluator.inferSatisfaction(userMessage).catch((err) => {
+        evaluator.inferSatisfaction(userMessage).catch((err) => {
             agentLog.debug({ err }, "Satisfaction inference failed");
         });
 
@@ -222,40 +273,50 @@ export class OrbisAgent {
         const pluginTools = this.plugins.toAnthropicFormat();
 
         // Build knowledge graph context (async, but awaited for prompt)
-        const graphContext = await this.knowledgeGraph.buildGraphContext(userId, userMessage);
+        const graphContext = await knowledgeGraph.buildGraphContext(userId, userMessage);
+
+        // Build knowledge base context (user-uploaded documents)
+        const knowledgeBaseContext = this.knowledgeBase
+            ? await this.knowledgeBase.buildContext(userId, userMessage).catch((err) => {
+                agentLog.warn({ err }, "Knowledge base context build failed");
+                return "";
+            })
+            : "";
 
         // Build workspace intelligence context (cross-user learning)
-        const workspaceContext = await this.workspaceLearning.buildWorkspaceContext().catch((err) => {
+        const workspaceContext = await workspaceLearning.buildWorkspaceContext().catch((err) => {
             agentLog.warn({ err }, "Workspace context build failed");
             return "";
         });
 
         // Check if the message needs autonomous planning
         const toolNames = pluginTools.map((t: any) => t.name as string);
-        const plan = this.planner.shouldPlan(userMessage)
-            ? await this.planner.createPlan(userMessage, toolNames)
+        const plan = planner.shouldPlan(userMessage)
+            ? await planner.createPlan(userMessage, toolNames)
             : null;
-        const planContext = plan ? this.planner.formatPlanForPrompt(plan) : "";
+        const planContext = plan ? planner.formatPlanForPrompt(plan) : "";
 
         // Add built-in tools (skills, memory, scripts)
-        const tools = [...pluginTools, LOAD_SKILL_TOOL, SAVE_MEMORY_TOOL, RUN_SCRIPT_TOOL];
+        const tools = [...pluginTools, LOAD_SKILL_TOOL, SAVE_MEMORY_TOOL, RUN_SCRIPT_TOOL, QUERY_KB_TOOL];
 
         // Build modular system prompt (with optional chain-of-thought reasoning)
         const skillInstructions = this.loadedSkills.get(sessionId) || "";
-        const userPreferences = await this.getUserPreferences(userId);
+        const userPreferences = this.getPromptPreferences(userMetadata);
         const systemPrompt = this.promptComposer.build({
             memoryContext,
             skillInstructions,
             pluginTools: pluginTools as Record<string, unknown>[],
             userPreferences,
-            enableThinking: this.cognitionConfig.enableThinking,
+            enableThinking: userCognitionConfig.enableThinking,
             graphContext,
+            knowledgeBaseContext,
             planContext,
             workspaceContext,
+            visionEnabled: !!visionFrame,
         });
 
         // Build message array with context compaction
-        const messages = await this.buildMessages(sessionId, history);
+        const messages = await this.buildMessages(sessionId, history, visionFrame);
 
         let iteration = 0;
         let finalResponse = "";
@@ -272,7 +333,10 @@ export class OrbisAgent {
                     tools: tools.length > 0 ? tools : undefined,
                 };
 
-                const response = await this.provider.chat(messages, options);
+                // Use streaming when available and a text delta callback is set
+                const response = (this.provider.chatStream && onTextDelta)
+                    ? await this.provider.chatStream(messages, options, onTextDelta)
+                    : await this.provider.chat(messages, options);
 
                 // Case 1: Final answer (no tool use)
                 if (response.stop_reason === "end_turn" || response.stop_reason === "stop") {
@@ -280,7 +344,7 @@ export class OrbisAgent {
                     const rawText = textBlocks.map(b => b.text || "").join("\n");
 
                     // Parse thinking blocks (Layer 1: Chain-of-Thought)
-                    if (this.cognitionConfig.enableThinking) {
+                    if (userCognitionConfig.enableThinking) {
                         const parsed = parseThinking(rawText);
                         finalResponse = parsed.visibleText;
                         lastThinking = parsed.thinking?.raw || null;
@@ -332,31 +396,63 @@ export class OrbisAgent {
             agentLog.error({ sessionId, err }, "Failed to store assistant response");
         });
 
-        // Fire-and-forget: Self-Evaluation (Layer 3)
+        // Fire-and-forget: Self-Evaluation (Layer 3) — uses per-request instance
         if (allToolCalls.length > 0) {
-            this.evaluator.evaluate(
+            evaluator.evaluate(
                 sessionId, userId, userMessage, finalResponse, allToolCalls,
-            ).catch((err) => {
+            ).then((result) => {
+                if (result) {
+                    eventBus.emit({
+                        type: "cognition.evaluation.completed",
+                        sessionId, userId,
+                        score: result.score, taskType: result.taskType,
+                    });
+                }
+            }).catch((err) => {
                 agentLog.warn({ sessionId, err }, "Self-evaluation failed");
             });
         }
 
-        // Fire-and-forget: Knowledge Graph entity extraction
-        this.knowledgeGraph.extractEntities(
+        // Fire-and-forget: Knowledge Graph entity extraction — uses per-request instance
+        knowledgeGraph.extractEntities(
             userId, userMessage, finalResponse,
-        ).catch((err) => {
+        ).then(() => {
+            eventBus.emit({
+                type: "cognition.entities.extracted",
+                userId, entityCount: 0, relationshipCount: 0,
+            });
+        }).catch((err) => {
             agentLog.warn({ userId, err }, "Knowledge graph extraction failed");
         });
 
-        // Fire-and-forget: Reflection (Layer 2)
+        // Fire-and-forget: Reflection (Layer 2) — uses per-request instance
         const updatedHistory = await this.getHistory(sessionId);
-        this.reflectionEngine.reflect(
+        reflectionEngine.reflect(
             sessionId, userId, updatedHistory,
-        ).catch((err) => {
+        ).then((reflection) => {
+            if (reflection) {
+                eventBus.emit({
+                    type: "cognition.reflection.completed",
+                    sessionId, userId,
+                    insightCount: reflection.userInsights.length,
+                });
+            }
+        }).catch((err) => {
             agentLog.warn({ sessionId, err }, "Reflection failed");
         });
 
         return finalResponse;
+    }
+
+    // ─── Desktop Visual Guard ────────────────────────────
+
+    private getDesktopTracker(sessionId: string): DesktopActionTracker {
+        let tracker = this.desktopTrackers.get(sessionId);
+        if (!tracker) {
+            tracker = { lastFrontmostApp: null, actionsSinceVerify: 0, expectedApp: null };
+            this.desktopTrackers.set(sessionId, tracker);
+        }
+        return tracker;
     }
 
     // ─── Context Compaction ─────────────────────────────
@@ -376,60 +472,99 @@ export class OrbisAgent {
         return h.role === "user" ? wrapUserContent(text) : text;
     }
 
-    private async buildMessages(sessionId: string, history: SessionMessage[]): Promise<LLMMessage[]> {
+    /**
+     * Attach a vision frame to the last user message, converting it to
+     * a multimodal content array [image, text] instead of a plain string.
+     */
+    private attachVisionToMessages(messages: LLMMessage[], visionFrame: Buffer): LLMMessage[] {
+        // Find the last user message and replace its content with multimodal blocks
+        for (let i = messages.length - 1; i >= 0; i--) {
+            if (messages[i].role === "user") {
+                const textContent = typeof messages[i].content === "string"
+                    ? messages[i].content as string
+                    : JSON.stringify(messages[i].content);
+
+                messages[i] = {
+                    role: "user",
+                    content: [
+                        {
+                            type: "image",
+                            source: {
+                                type: "base64",
+                                media_type: "image/jpeg",
+                                data: visionFrame.toString("base64"),
+                            },
+                        },
+                        { type: "text", text: textContent },
+                    ] as any,
+                };
+                break;
+            }
+        }
+        return messages;
+    }
+
+    private async buildMessages(sessionId: string, history: SessionMessage[], visionFrame?: Buffer): Promise<LLMMessage[]> {
         // Filter out "tool" role messages — these are intermediate results already
         // processed during the original conversation. The Anthropic API only accepts
         // "user" and "assistant" roles. Tool context is captured in assistant messages.
         const conversational = history.filter(h => h.role === "user" || h.role === "assistant");
 
+        let result: LLMMessage[];
+
         if (conversational.length <= COMPACTION_THRESHOLD) {
             // No compaction needed
-            return conversational.map(h => ({
+            result = conversational.map(h => ({
                 role: h.role as any,
                 content: this.wrapContent(h),
             }));
-        }
+        } else {
+            // Check if we already have a recent summary
+            const existingSummary = await this.getLatestSummary(sessionId);
+            const messagesAfterSummary = existingSummary
+                ? conversational.filter(h => h.timestamp > new Date(existingSummary.createdAt))
+                : conversational;
 
-        // Check if we already have a recent summary
-        const existingSummary = await this.getLatestSummary(sessionId);
-        const messagesAfterSummary = existingSummary
-            ? conversational.filter(h => h.timestamp > new Date(existingSummary.createdAt))
-            : conversational;
+            // If even after existing summary we have too many messages, generate a new summary
+            if (messagesAfterSummary.length > COMPACTION_THRESHOLD) {
+                const toSummarize = messagesAfterSummary.slice(0, -COMPACTION_KEEP_RECENT);
+                const summary = await this.summarizeMessages(toSummarize, existingSummary?.summary);
+                await this.storeSummary(sessionId, summary, toSummarize.length);
 
-        // If even after existing summary we have too many messages, generate a new summary
-        if (messagesAfterSummary.length > COMPACTION_THRESHOLD) {
-            const toSummarize = messagesAfterSummary.slice(0, -COMPACTION_KEEP_RECENT);
-            const summary = await this.summarizeMessages(toSummarize, existingSummary?.summary);
-            await this.storeSummary(sessionId, summary, toSummarize.length);
-
-            const recentMessages = messagesAfterSummary.slice(-COMPACTION_KEEP_RECENT);
-            return [
-                { role: "user", content: `[Previous conversation summary]\n${summary}` },
-                { role: "assistant", content: "I understand the context from our previous conversation. How can I help you now?" },
-                ...recentMessages.map(h => ({
+                const recentMessages = messagesAfterSummary.slice(-COMPACTION_KEEP_RECENT);
+                result = [
+                    { role: "user", content: `[Previous conversation summary]\n${summary}` },
+                    { role: "assistant", content: "I understand the context from our previous conversation. How can I help you now?" },
+                    ...recentMessages.map(h => ({
+                        role: h.role as any,
+                        content: this.wrapContent(h),
+                    })),
+                ];
+            } else if (existingSummary) {
+                // Use existing summary + remaining messages
+                result = [
+                    { role: "user", content: `[Previous conversation summary]\n${existingSummary.summary}` },
+                    { role: "assistant", content: "I understand the context from our previous conversation. How can I help you now?" },
+                    ...messagesAfterSummary.map(h => ({
+                        role: h.role as any,
+                        content: this.wrapContent(h),
+                    })),
+                ];
+            } else {
+                // Fallback: just use all messages
+                result = conversational.map(h => ({
                     role: h.role as any,
                     content: this.wrapContent(h),
-                })),
-            ];
+                }));
+            }
         }
 
-        // Use existing summary + remaining messages
-        if (existingSummary) {
-            return [
-                { role: "user", content: `[Previous conversation summary]\n${existingSummary.summary}` },
-                { role: "assistant", content: "I understand the context from our previous conversation. How can I help you now?" },
-                ...messagesAfterSummary.map(h => ({
-                    role: h.role as any,
-                    content: this.wrapContent(h),
-                })),
-            ];
+        // Attach vision frame to the last user message if available
+        if (visionFrame) {
+            result = this.attachVisionToMessages(result, visionFrame);
         }
 
-        // Fallback: just use all messages
-        return conversational.map(h => ({
-            role: h.role as any,
-            content: this.wrapContent(h),
-        }));
+        return result;
     }
 
     /** Use the LLM to summarize a set of messages */
@@ -500,7 +635,7 @@ export class OrbisAgent {
 
         for (const call of toolCalls) {
             const name = call.name!;
-            if (name === "load_skill" || name === "save_memory" || name === "run_script") {
+            if (name === "load_skill" || name === "save_memory" || name === "run_script" || name === "query_knowledge_base") {
                 builtInCalls.push(call);
             } else {
                 pluginCalls.push(call);
@@ -526,6 +661,8 @@ export class OrbisAgent {
                     toolArgs.script as string,
                     (toolArgs.args || {}) as Record<string, unknown>,
                 );
+            } else if (toolName === "query_knowledge_base") {
+                result = await this.handleQueryKnowledgeBase(userId, toolArgs.query as string);
             } else {
                 result = await this.handleSaveMemory(
                     userId,
@@ -604,7 +741,48 @@ export class OrbisAgent {
                 emit({ type: "tool.completed", sessionId, toolName, result });
                 await this.storeMessage(sessionId, "tool", result, toolName).catch(() => {});
 
-                const rawContent = truncate(JSON.stringify(result.data || result.error), 10000);
+                let rawContent = truncate(JSON.stringify(result.data || result.error), 10000);
+
+                // ─── Desktop Visual Guard ─────────────────────────────
+                // Track desktop actions and inject warnings when the agent
+                // might be acting on the wrong app or hasn't verified in a while.
+                if (DESKTOP_ALL_TOOLS.has(toolName)) {
+                    const tracker = this.getDesktopTracker(sessionId);
+                    const resultData = result.data as Record<string, unknown> | undefined;
+                    const currentApp = resultData?.frontmostApp as string | undefined;
+
+                    if (DESKTOP_VERIFY_TOOLS.has(toolName)) {
+                        // Agent verified — reset counter
+                        tracker.actionsSinceVerify = 0;
+                        if (currentApp) tracker.lastFrontmostApp = currentApp;
+                    } else if (DESKTOP_ACTION_TOOLS.has(toolName)) {
+                        tracker.actionsSinceVerify++;
+
+                        // Track expected app from open_app calls
+                        if (toolName === "desktop_open_app") {
+                            tracker.expectedApp = toolArgs.app_name as string || null;
+                        }
+
+                        // Detect app mismatch: the frontmost app changed unexpectedly
+                        if (currentApp && tracker.lastFrontmostApp &&
+                            currentApp !== tracker.lastFrontmostApp) {
+                            const mismatchWarning = `\n\n⚠️ [SYSTEM OBSERVATION] The active app changed from "${tracker.lastFrontmostApp}" to "${currentApp}". ` +
+                                `If "${currentApp}" is NOT your target app, use desktop_open_app to switch back BEFORE your next action.`;
+                            rawContent += mismatchWarning;
+                            agentLog.warn({ sessionId, toolName, expected: tracker.lastFrontmostApp, actual: currentApp },
+                                "Desktop visual guard: app focus changed unexpectedly");
+                        }
+
+                        // Detect missing verification: 3+ actions without readScreen
+                        if (tracker.actionsSinceVerify >= 3) {
+                            rawContent += `\n\n⚠️ [SYSTEM OBSERVATION] You have performed ${tracker.actionsSinceVerify} desktop actions without verifying the screen. ` +
+                                `Use desktop_read_screen to confirm the screen shows what you expect before continuing.`;
+                        }
+
+                        if (currentApp) tracker.lastFrontmostApp = currentApp;
+                    }
+                }
+
                 return {
                     type: "tool_result",
                     tool_use_id: toolId,
@@ -670,6 +848,35 @@ export class OrbisAgent {
             return {
                 success: true,
                 data: { message: `Remembered: ${key} = ${content}` },
+            };
+        } catch (err) {
+            return { success: false, error: (err as Error).message };
+        }
+    }
+
+    // ─── Knowledge Base Query ─────────────────────────
+
+    private async handleQueryKnowledgeBase(userId: string, query: string): Promise<ToolResult> {
+        if (!this.knowledgeBase) {
+            return { success: false, error: "Knowledge base is not configured" };
+        }
+        try {
+            const chunks = await this.knowledgeBase.search(query, userId, 5);
+            if (chunks.length === 0) {
+                return {
+                    success: true,
+                    data: {
+                        message: "No relevant documents found in the knowledge base. You may suggest the user upload relevant documents.",
+                        results: [],
+                    },
+                };
+            }
+            return {
+                success: true,
+                data: {
+                    message: `Found ${chunks.length} relevant excerpts from the knowledge base.`,
+                    results: chunks.map(c => ({ content: c.content, relevance: c.relevance })),
+                },
             };
         } catch (err) {
             return { success: false, error: (err as Error).message };
@@ -758,24 +965,45 @@ export class OrbisAgent {
 
     // ─── User Preferences ─────────────────────────────
 
-    private async getUserPreferences(userId: string): Promise<UserPromptPreferences | undefined> {
+    /** Load full user metadata once — avoids duplicate DB queries */
+    private async getUserMetadata(userId: string): Promise<Record<string, any>> {
         try {
             const result = await this.db.query(
                 "SELECT metadata FROM users WHERE id = $1",
                 [userId],
             );
-            if (result.rows.length === 0) return undefined;
-            const metadata = result.rows[0].metadata || {};
-            return metadata.promptPreferences || undefined;
+            return result.rows[0]?.metadata || {};
         } catch {
-            return undefined;
+            return {};
         }
     }
 
+    private getPromptPreferences(metadata: Record<string, any>): UserPromptPreferences | undefined {
+        return metadata.promptPreferences || undefined;
+    }
+
+    /** Merge env-based defaults with per-user cognition preferences from DB */
+    private getCognitionConfig(metadata: Record<string, any>): CognitionConfig {
+        const userPrefs = metadata.cognitionPreferences;
+        if (!userPrefs) return this.cognitionConfig;
+
+        return {
+            enableThinking: userPrefs.enableThinking ?? this.cognitionConfig.enableThinking,
+            enableReflection: userPrefs.enableReflection ?? this.cognitionConfig.enableReflection,
+            enableEvaluation: userPrefs.enableEvaluation ?? this.cognitionConfig.enableEvaluation,
+            enableKnowledgeGraph: userPrefs.enableKnowledgeGraph ?? this.cognitionConfig.enableKnowledgeGraph,
+            enablePlanning: userPrefs.enablePlanning ?? this.cognitionConfig.enablePlanning,
+            enableMetaCognition: userPrefs.enableMetaCognition ?? this.cognitionConfig.enableMetaCognition,
+            enableProactive: userPrefs.enableProactive ?? this.cognitionConfig.enableProactive,
+            reflectionMinMessages: this.cognitionConfig.reflectionMinMessages,
+            evaluationThreshold: this.cognitionConfig.evaluationThreshold,
+        };
+    }
+
     private async storeMessage(sessionId: string, role: string, content: unknown, toolName?: string, thinking?: string | null) {
-        // Redact PII before persisting to database
+        // Redact financial PII (SSN, cards) but keep emails/phones the agent needs
         const contentStr = JSON.stringify(content);
-        const redactedContent = redactPii(contentStr);
+        const redactedContent = redactPii(contentStr, "storage");
 
         await this.db.query(
             `INSERT INTO messages (session_id, role, content, tool_name, thinking, created_at)

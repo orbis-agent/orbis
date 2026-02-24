@@ -12,11 +12,14 @@
 
 import { useState, useCallback, useEffect, useRef } from "react";
 import { apiFetch, getAccessToken, ApiError } from "../auth/api.js";
+import type { ToolEvent } from "../components/chat/ToolIndicator.js";
 
-interface Message {
+export interface Message {
     role: "user" | "assistant";
     content: string;
     timestamp: Date;
+    toolEvents?: ToolEvent[];
+    isStreaming?: boolean;
 }
 
 export interface PendingApproval {
@@ -31,8 +34,11 @@ interface UseAgentReturn {
     messages: Message[];
     isLoading: boolean;
     sendMessage: (text: string) => void;
+    switchSession: (id: string) => Promise<void>;
+    createNewSession: () => Promise<string | null>;
     pendingApproval: PendingApproval | null;
     respondToApproval: (approvalId: string, approved: boolean) => void;
+    sendVisionFrame: (base64: string) => void;
 }
 
 export function useAgent(): UseAgentReturn {
@@ -43,6 +49,10 @@ export function useAgent(): UseAgentReturn {
     const sessionIdRef = useRef<string | null>(null);
     const wsRef = useRef<WebSocket | null>(null);
     const wsReady = useRef(false);
+    // Accumulate tool events for the current response cycle
+    const pendingToolEvents = useRef<ToolEvent[]>([]);
+    // Accumulate streamed text
+    const streamingContent = useRef<string>("");
 
     // Create a new session
     const createSession = useCallback(async () => {
@@ -94,27 +104,100 @@ export function useAgent(): UseAgentReturn {
 
                     if (msg.type === "auth" && msg.status === "ok") {
                         wsReady.current = true;
-                        console.log("[WS] Authenticated and ready");
                         return;
                     }
 
-                    if (msg.type === "response") {
-                        // Agent response
+                    // ─── Streaming: start ───
+                    if (msg.type === "stream.start") {
+                        streamingContent.current = "";
                         setMessages(prev => [...prev, {
                             role: "assistant",
-                            content: msg.content || "No response",
+                            content: "",
                             timestamp: new Date(),
+                            isStreaming: true,
                         }]);
+                        return;
+                    }
+
+                    // ─── Streaming: delta (append text) ───
+                    if (msg.type === "stream.delta") {
+                        streamingContent.current += msg.text;
+                        const accumulated = streamingContent.current;
+                        setMessages(prev => {
+                            const updated = [...prev];
+                            const last = updated[updated.length - 1];
+                            if (last && last.role === "assistant" && last.isStreaming) {
+                                updated[updated.length - 1] = { ...last, content: accumulated };
+                            }
+                            return updated;
+                        });
+                        return;
+                    }
+
+                    // ─── Streaming: end ───
+                    if (msg.type === "stream.end") {
+                        setMessages(prev => {
+                            const updated = [...prev];
+                            const last = updated[updated.length - 1];
+                            if (last && last.role === "assistant" && last.isStreaming) {
+                                updated[updated.length - 1] = { ...last, isStreaming: false };
+                            }
+                            return updated;
+                        });
+                        return;
+                    }
+
+                    // ─── Full response (final metadata + tool events) ───
+                    if (msg.type === "response") {
+                        const toolEvts = [...pendingToolEvents.current];
+                        pendingToolEvents.current = [];
+
+                        setMessages(prev => {
+                            const updated = [...prev];
+                            const last = updated[updated.length - 1];
+                            if (last && last.role === "assistant") {
+                                // Update with final content + tool events
+                                updated[updated.length - 1] = {
+                                    ...last,
+                                    content: msg.content || last.content,
+                                    isStreaming: false,
+                                    toolEvents: toolEvts.length > 0 ? toolEvts : last.toolEvents,
+                                };
+                                return updated;
+                            }
+                            // Fallback: no streaming message exists
+                            return [...prev, {
+                                role: "assistant",
+                                content: msg.content || "No response",
+                                timestamp: new Date(),
+                                toolEvents: toolEvts.length > 0 ? toolEvts : undefined,
+                            }];
+                        });
                         setIsLoading(false);
                         return;
                     }
 
                     if (msg.type === "error") {
-                        setMessages(prev => [...prev, {
-                            role: "assistant",
-                            content: `Error: ${msg.message}`,
-                            timestamp: new Date(),
-                        }]);
+                        pendingToolEvents.current = [];
+                        streamingContent.current = "";
+                        setMessages(prev => {
+                            // If there's a streaming message, replace it with error
+                            const updated = [...prev];
+                            const last = updated[updated.length - 1];
+                            if (last && last.role === "assistant" && last.isStreaming) {
+                                updated[updated.length - 1] = {
+                                    ...last,
+                                    content: `Error: ${msg.message}`,
+                                    isStreaming: false,
+                                };
+                                return updated;
+                            }
+                            return [...prev, {
+                                role: "assistant",
+                                content: `Error: ${msg.message}`,
+                                timestamp: new Date(),
+                            }];
+                        });
                         setIsLoading(false);
                         return;
                     }
@@ -130,12 +213,20 @@ export function useAgent(): UseAgentReturn {
                         return;
                     }
 
-                    // Tool events (can be used for UI indicators)
+                    // Track tool events for the current response cycle
                     if (msg.type === "tool.started") {
-                        console.log(`[TOOL] Started: ${msg.toolName}`);
+                        pendingToolEvents.current.push({
+                            type: "started",
+                            toolName: msg.toolName,
+                            timestamp: new Date(),
+                        });
                     }
                     if (msg.type === "tool.completed") {
-                        console.log(`[TOOL] Completed: ${msg.toolName}`);
+                        pendingToolEvents.current.push({
+                            type: "completed",
+                            toolName: msg.toolName,
+                            timestamp: new Date(),
+                        });
                     }
                 } catch {
                     console.warn("[WS] Failed to parse message");
@@ -143,7 +234,6 @@ export function useAgent(): UseAgentReturn {
             };
 
             ws.onerror = () => {
-                console.warn("[WS] Connection error");
                 wsReady.current = false;
             };
 
@@ -155,11 +245,57 @@ export function useAgent(): UseAgentReturn {
         }
     }, []);
 
-    // Create session and connect WebSocket on mount
+    // Load message history for a session
+    const loadHistory = useCallback(async (sid: string) => {
+        try {
+            const history = await apiFetch<any[]>(`/api/sessions/${sid}/messages`);
+            const mapped: Message[] = history
+                .filter((m: any) => m.role === "user" || m.role === "assistant")
+                .map((m: any) => ({
+                    role: m.role as "user" | "assistant",
+                    content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
+                    timestamp: new Date(m.timestamp || m.created_at),
+                }));
+            setMessages(mapped);
+        } catch (err) {
+            console.error("Failed to load history:", err);
+            setMessages([]);
+        }
+    }, []);
+
+    // Switch to an existing session
+    const switchSession = useCallback(async (id: string) => {
+        if (id === sessionIdRef.current) return;
+
+        setIsLoading(false);
+        setPendingApproval(null);
+        pendingToolEvents.current = [];
+
+        sessionIdRef.current = id;
+        setSessionId(id);
+        await loadHistory(id);
+        connectWs(id);
+    }, [loadHistory, connectWs]);
+
+    // Create a new session (exposed)
+    const createNewSession = useCallback(async () => {
+        setMessages([]);
+        setIsLoading(false);
+        setPendingApproval(null);
+        pendingToolEvents.current = [];
+
+        const sid = await createSession();
+        if (sid) {
+            connectWs(sid);
+        }
+        return sid;
+    }, [createSession, connectWs]);
+
+    // Connect WebSocket when sessionId is set
     useEffect(() => {
-        createSession().then((sid) => {
-            if (sid) connectWs(sid);
-        });
+        if (sessionId) {
+            connectWs(sessionId);
+        }
 
         return () => {
             if (wsRef.current) {
@@ -167,18 +303,29 @@ export function useAgent(): UseAgentReturn {
                 wsRef.current = null;
             }
         };
-    }, [createSession, connectWs]);
+    }, [sessionId, connectWs]);
 
     // Send a message
     const sendMessage = useCallback(async (text: string) => {
-        if (!sessionIdRef.current || isLoading) return;
+        if (isLoading) return;
+
+        let sid = sessionIdRef.current;
+        const isFirstMessage = !sid;
+
+        if (isFirstMessage) {
+            sid = await createSession();
+            if (!sid) return;
+        }
+
+        // Reset tool events for new message
+        pendingToolEvents.current = [];
 
         const userMsg: Message = { role: "user", content: text, timestamp: new Date() };
         setMessages(prev => [...prev, userMsg]);
         setIsLoading(true);
 
-        // Try WebSocket first
-        if (wsRef.current && wsReady.current && wsRef.current.readyState === WebSocket.OPEN) {
+        // Try WebSocket first (only if not first message, as WS takes time to connect)
+        if (!isFirstMessage && wsRef.current && wsReady.current && wsRef.current.readyState === WebSocket.OPEN) {
             wsRef.current.send(JSON.stringify({
                 type: "message",
                 content: text,
@@ -187,12 +334,18 @@ export function useAgent(): UseAgentReturn {
             return; // Response will come via ws.onmessage
         }
 
-        // Fallback to REST API (no approval flow available)
+        // Fallback to REST API for first message or if WS is dead
         try {
             const data = await apiFetch<{ response: string }>(
-                `/api/sessions/${sessionIdRef.current}/messages`,
+                `/api/sessions/${sid}/messages`,
                 { method: "POST", body: { content: text } },
             );
+
+            // If this was the first message, connect WS now for future messages
+            if (isFirstMessage) {
+                connectWs(sid!);
+            }
+
             setMessages(prev => [...prev, {
                 role: "assistant",
                 content: data.response || "No response",
@@ -227,6 +380,13 @@ export function useAgent(): UseAgentReturn {
         }
     }, [isLoading, createSession, connectWs]);
 
+    // Send a vision frame (camera capture) to the server
+    const sendVisionFrame = useCallback((base64: string) => {
+        if (wsRef.current?.readyState === WebSocket.OPEN && wsReady.current) {
+            wsRef.current.send(JSON.stringify({ type: "vision.frame", data: base64 }));
+        }
+    }, []);
+
     // Respond to a tool approval request
     const respondToApproval = useCallback((approvalId: string, approved: boolean) => {
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -239,5 +399,10 @@ export function useAgent(): UseAgentReturn {
         setPendingApproval(null);
     }, []);
 
-    return { sessionId, messages, isLoading, sendMessage, pendingApproval, respondToApproval };
+    return {
+        sessionId, messages, isLoading, sendMessage,
+        switchSession, createNewSession,
+        pendingApproval, respondToApproval,
+        sendVisionFrame,
+    };
 }

@@ -19,8 +19,10 @@ export interface PromptContext {
     userPreferences?: UserPromptPreferences;
     enableThinking?: boolean;
     graphContext?: string;
+    knowledgeBaseContext?: string;
     planContext?: string;
     workspaceContext?: string;
+    visionEnabled?: boolean;
 }
 
 export interface UserPromptPreferences {
@@ -69,6 +71,11 @@ export class PromptComposer {
             sections.push(this.loadModule("reasoning"));
         }
 
+        // 3.6. Vision awareness (conditional — camera active)
+        if (context.visionEnabled) {
+            sections.push(this.loadModule("vision"));
+        }
+
         // 4. Tools (dynamic)
         const toolsSection = this.buildToolsSection(context.pluginTools);
         if (toolsSection) sections.push(toolsSection);
@@ -91,6 +98,12 @@ export class PromptComposer {
             sections.push(context.graphContext);
         }
 
+        // 7.6. Knowledge Base (user-uploaded documents)
+        if (context.knowledgeBaseContext?.trim()) {
+            sections.push(this.loadModule("knowledge-base"));
+            sections.push(context.knowledgeBaseContext);
+        }
+
         // 7.7. Task Plan (dynamic — autonomous planning)
         if (context.planContext?.trim()) {
             sections.push(this.loadModule("planning"));
@@ -102,8 +115,12 @@ export class PromptComposer {
             sections.push(context.workspaceContext);
         }
 
-        // 8. Date
-        sections.push(`Current date: ${new Date().toISOString().split("T")[0]}`);
+        // 8. Date and time context
+        const now = new Date();
+        const hour = now.getHours();
+        const timeOfDay = hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening";
+        const timeStr = now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
+        sections.push(`Current date and time: ${now.toISOString().split("T")[0]} ${timeStr} (${timeOfDay}). If this is the first message in the conversation, greet accordingly.`);
 
         return sections.filter(s => s.trim()).join("\n\n");
     }

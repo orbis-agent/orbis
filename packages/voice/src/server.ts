@@ -89,7 +89,7 @@ export class VoiceServer {
                 tts,
                 vad,
                 language,
-                onTranscript: async (text) => {
+                onTranscript: async (text, onTextDelta) => {
                     // Send transcript to core agent and wait for response
                     return new Promise((resolve) => {
                         coreWs.send(JSON.stringify({
@@ -102,6 +102,9 @@ export class VoiceServer {
                         const handler = (raw: Buffer) => {
                             try {
                                 const msg = JSON.parse(raw.toString());
+                                if (msg.type === "stream.delta" && onTextDelta) {
+                                    onTextDelta(msg.text);
+                                }
                                 if (msg.type === "response") {
                                     coreWs.removeListener("message", handler);
                                     resolve(msg.content);

@@ -19,6 +19,7 @@ import { promisify } from "node:util";
 import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { getFrontmostApp } from "./applescript.js";
 
 const exec = promisify(execFile);
 
@@ -317,12 +318,16 @@ export async function screenshotHandler(
  */
 export async function findElement(
     description: string,
-): Promise<{ x: number; y: number; confidence: string; explanation: string }> {
+): Promise<{ x: number; y: number; confidence: string; explanation: string; frontmostApp: string; windowTitle: string }> {
     if (!config?.anthropicKey) {
         throw new Error("Anthropic API key not configured. Set ANTHROPIC_API_KEY in .env");
     }
 
     const t0 = Date.now();
+
+    // CRITICAL: Always check which app is in the foreground
+    const frontmost = await getFrontmostApp();
+    console.log(`[Vision] findElement: frontmost app = "${frontmost.app}" window = "${frontmost.windowTitle}"`);
 
     const screenshot = await takeScreenshot();
     const dScale = await getDisplayScale();
@@ -434,6 +439,8 @@ export async function findElement(
             y,
             confidence: "high",
             explanation: explanation || `Found element at (${x}, ${y})`,
+            frontmostApp: frontmost.app,
+            windowTitle: frontmost.windowTitle,
         };
     }
 
@@ -448,25 +455,37 @@ export async function findElement(
                 y: Math.round(apiY * scaleY),
                 confidence: "medium",
                 explanation: textBlock.text.substring(0, 200),
+                frontmostApp: frontmost.app,
+                windowTitle: frontmost.windowTitle,
             };
         }
     }
 
     console.log(`[Vision] findElement FAILED for "${description}" [total: ${Date.now() - t0}ms]`);
-    throw new Error(`Could not find element "${description}" on screen. ${explanation.substring(0, 200)}`);
+    throw new Error(`Could not find element "${description}" on screen. Frontmost app: ${frontmost.app} (${frontmost.windowTitle}). ${explanation.substring(0, 200)}`);
 }
 
 export async function readScreen(
     prompt: string,
     region?: Region,
-): Promise<{ content: string }> {
+): Promise<{ content: string; frontmostApp: string; windowTitle: string }> {
+    // Always check which app is active — this context is critical
+    const frontmost = await getFrontmostApp();
+    console.log(`[Vision] readScreen: frontmost app = "${frontmost.app}" window = "${frontmost.windowTitle}"`);
+
     const screenshot = await takeScreenshot(region);
 
     const fullPrompt =
         `You are looking at a macOS screenshot. ` +
+        `The frontmost application is: ${frontmost.app}` +
+        `${frontmost.windowTitle ? ` (window: "${frontmost.windowTitle}")` : ""}.\n\n` +
         `${prompt}\n\n` +
         `Be concise and factual. Describe exactly what you see.`;
 
     const content = await analyzeWithVision(screenshot, fullPrompt);
-    return { content };
+    return {
+        content: `[Active app: ${frontmost.app}${frontmost.windowTitle ? ` — ${frontmost.windowTitle}` : ""}]\n${content}`,
+        frontmostApp: frontmost.app,
+        windowTitle: frontmost.windowTitle,
+    };
 }

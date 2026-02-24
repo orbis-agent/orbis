@@ -10,6 +10,7 @@
 
 import type { DatabaseClient } from "../db/client.js";
 import { logger } from "../logger.js";
+import { eventBus } from "../events/event-bus.js";
 
 const log = logger.child({ module: "proactive" });
 
@@ -59,6 +60,7 @@ export class ProactiveEngine {
                     [apt.id],
                 );
 
+                eventBus.emit({ type: "proactive.appointment_reminder", userId: apt.user_id, appointmentId: apt.id, title: apt.title });
                 log.info({ appointmentId: apt.id, title: apt.title }, "Appointment reminder sent");
             }
         } catch (err) {
@@ -90,6 +92,7 @@ export class ProactiveEngine {
                     [inv.user_id, `Invoice ${inv.invoice_number} (${inv.currency} ${parseFloat(inv.total).toFixed(2)}) is overdue since ${new Date(inv.due_date).toLocaleDateString()}.`],
                 );
 
+                eventBus.emit({ type: "proactive.invoice_overdue", userId: inv.user_id, invoiceId: inv.id, invoiceNumber: inv.invoice_number });
                 log.info({ invoice: inv.invoice_number }, "Invoice marked as overdue");
             }
 

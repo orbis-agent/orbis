@@ -12,6 +12,7 @@
 
 import type { DatabaseClient } from "../db/client.js";
 import { generateId } from "@orbis/shared";
+import { eventBus } from "../events/event-bus.js";
 
 const HEARTBEAT_INTERVAL = 30_000; // 30 seconds
 
@@ -232,6 +233,7 @@ export class Scheduler {
         for (const row of result.rows) {
             const task = this.rowToTask(row);
             try {
+                eventBus.emit({ type: "scheduler.task.due", taskId: task.id, taskName: task.name, userId: task.userId });
                 await this.taskHandler(task);
 
                 // Update task after execution
@@ -260,9 +262,11 @@ export class Scheduler {
                     );
                 }
 
+                eventBus.emit({ type: "scheduler.task.completed", taskId: task.id, userId: task.userId });
                 console.log(`[SCHEDULER] Task "${task.name}" (${task.id}) executed successfully`);
             } catch (err) {
                 console.error(`[SCHEDULER] Task "${task.name}" failed:`, (err as Error).message);
+                eventBus.emit({ type: "scheduler.task.failed", taskId: task.id, userId: task.userId, error: (err as Error).message });
                 await this.db.query(
                     `UPDATE scheduled_tasks SET status = 'failed', updated_at = NOW() WHERE id = $1`,
                     [task.id],
@@ -283,6 +287,7 @@ export class Scheduler {
         for (const row of result.rows) {
             const reminder = this.rowToReminder(row);
             try {
+                eventBus.emit({ type: "scheduler.reminder.due", userId: reminder.userId, message: reminder.message });
                 await this.reminderHandler(reminder);
 
                 // Mark as notified

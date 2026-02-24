@@ -38,3 +38,4 @@ export { MultiAgentOrchestrator } from "./agent/multi-agent.js";
 export type { AgentConfig, DelegationPlan } from "./agent/multi-agent.js";
 export { Sandbox } from "./security/sandbox.js";
 export { onCanvasChange, liveCanvasPlugin } from "./canvas/live-canvas.js";
+export { OrbisEventBus, eventBus } from "./events/index.js";

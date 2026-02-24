@@ -1,21 +1,26 @@
 /**
- * useVoice — React hook for voice interaction with Orbis.
+ * useVoice — Browser-native voice interaction using Web Speech API.
  *
- * Manages:
- * - Authenticated WebSocket connection to voice server
- * - Microphone capture via Web Audio API
- * - Audio playback of TTS responses
- * - Pipeline state tracking
+ * STT: SpeechRecognition (Chrome, Edge, Safari)
+ * TTS: speechSynthesis (all modern browsers)
  *
- * Security:
- * - Token sent as first WebSocket message (not in URL)
- * - Audio streaming only starts after auth confirmation
+ * No voice server needed — uses the existing agent WebSocket for text.
+ * Flow: User speaks → STT → sendMessage(text) → agent responds → TTS speaks response
+ *
+ * Anti-feedback: Recognition is fully aborted during TTS playback and a
+ * cooldown guard prevents the mic from picking up tail-end speaker audio.
  */
 
 import { useState, useRef, useCallback, useEffect } from "react";
-import { getAccessToken } from "../auth/api.js";
+import type { Message } from "./useAgent.js";
 
 type VoiceState = "idle" | "listening" | "processing" | "speaking";
+
+export interface VoicePrefs {
+    language?: string;
+    ttsRate?: number;
+    ttsPitch?: number;
+}
 
 interface UseVoiceReturn {
     state: VoiceState;
@@ -23,134 +28,259 @@ interface UseVoiceReturn {
     isSpeaking: boolean;
     isAvailable: boolean;
     transcript: string;
-    start: () => Promise<void>;
+    start: () => void;
     stop: () => void;
     interrupt: () => void;
 }
 
-export function useVoice(sessionId: string | null): UseVoiceReturn {
+// Check if Web Speech API is available
+const SpeechRecognitionAPI =
+    typeof window !== "undefined"
+        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+        : null;
+
+/** Cooldown (ms) after TTS ends before restarting the mic */
+const POST_TTS_COOLDOWN = 600;
+
+export function useVoice(
+    sessionId: string | null,
+    sendMessage?: (text: string) => void,
+    messages?: Message[],
+    voicePrefs?: VoicePrefs,
+): UseVoiceReturn {
     const [state, setState] = useState<VoiceState>("idle");
     const [transcript, setTranscript] = useState("");
-    const [available, setAvailable] = useState(true);
-    const wsRef = useRef<WebSocket | null>(null);
-    const streamRef = useRef<MediaStream | null>(null);
-    const processorRef = useRef<ScriptProcessorNode | null>(null);
-    const audioContextRef = useRef<AudioContext | null>(null);
-    const audioQueueRef = useRef<AudioBuffer[]>([]);
+    const recognitionRef = useRef<any>(null);
+    const activeRef = useRef(false);
+    /** Ref mirrors `state` so callbacks/closures always read the latest value */
+    const stateRef = useRef<VoiceState>("idle");
+    const lastSpokenIndexRef = useRef(-1);
+    const sendMessageRef = useRef(sendMessage);
 
-    // Check if voice server is reachable (once on mount)
-    useEffect(() => {
-        const controller = new AbortController();
-        fetch("/voice", { method: "GET", signal: controller.signal })
-            .then(res => setAvailable(res.ok))
-            .catch(() => setAvailable(false));
-        return () => controller.abort();
+    // Helper: set both React state and the ref in sync
+    const setVoiceState = useCallback((s: VoiceState) => {
+        stateRef.current = s;
+        setState(s);
     }, []);
 
-    const start = useCallback(async () => {
-        if (!sessionId) return;
-        if (!available) {
-            console.warn("Voice server not available — use text mode");
-            return;
-        }
+    // Keep ref current
+    useEffect(() => {
+        sendMessageRef.current = sendMessage;
+    }, [sendMessage]);
 
-        const token = getAccessToken();
-        if (!token) return;
+    const available = !!SpeechRecognitionAPI && typeof speechSynthesis !== "undefined";
 
-        // Get microphone access
-        let stream: MediaStream;
-        try {
-            stream = await navigator.mediaDevices.getUserMedia({
-                audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true },
-            });
-        } catch {
-            console.warn("Microphone access denied");
-            return;
-        }
-        streamRef.current = stream;
+    // ── Abort recognition (discards any buffered results) ───────────────
+    const abortRecognition = useCallback(() => {
+        try { recognitionRef.current?.abort(); } catch { /* ignore */ }
+    }, []);
 
-        // Set up audio processing
-        const audioContext = new AudioContext({ sampleRate: 16000 });
-        audioContextRef.current = audioContext;
-        const source = audioContext.createMediaStreamSource(stream);
-        const processor = audioContext.createScriptProcessor(4096, 1, 1);
-        processorRef.current = processor;
+    // ── Start a *fresh* recognition instance ────────────────────────────
+    const startRecognition = useCallback(() => {
+        if (!SpeechRecognitionAPI || !activeRef.current) return;
+        // If we already have one running, abort it first
+        abortRecognition();
 
-        // Connect to voice server (no token in URL)
-        const wsUrl = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/voice?session=${sessionId}&lang=es`;
-        const ws = new WebSocket(wsUrl);
-        wsRef.current = ws;
+        const recognition = new SpeechRecognitionAPI();
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.lang = voicePrefs?.language || "es-ES";
 
-        ws.binaryType = "arraybuffer";
+        recognition.onresult = (event: any) => {
+            // ─── GUARD: ignore anything that arrives while speaking ───
+            if (stateRef.current === "speaking") return;
 
-        ws.onopen = () => {
-            // Authenticate via first message (token never in URL)
-            ws.send(JSON.stringify({ type: "auth", token }));
-        };
+            let finalTranscript = "";
+            let interimTranscript = "";
 
-        ws.onmessage = (event) => {
-            if (event.data instanceof ArrayBuffer) {
-                // Binary = TTS audio, play it
-                playAudio(event.data, audioContext);
-            } else {
-                // JSON control message
-                try {
-                    const msg = JSON.parse(event.data);
+            for (let i = event.resultIndex; i < event.results.length; i++) {
+                const result = event.results[i];
+                if (result.isFinal) {
+                    finalTranscript += result[0].transcript;
+                } else {
+                    interimTranscript += result[0].transcript;
+                }
+            }
 
-                    // Auth confirmed — start streaming audio
-                    if (msg.type === "auth" && msg.status === "ok") {
-                        setState("listening");
+            if (interimTranscript) {
+                setTranscript(interimTranscript);
+            }
 
-                        processor.onaudioprocess = (e) => {
-                            if (ws.readyState !== WebSocket.OPEN) return;
-                            const input = e.inputBuffer.getChannelData(0);
-                            const pcm16 = new Int16Array(input.length);
-                            for (let i = 0; i < input.length; i++) {
-                                pcm16[i] = Math.max(-32768, Math.min(32767, input[i] * 32768));
-                            }
-                            ws.send(pcm16.buffer);
-                        };
-
-                        source.connect(processor);
-                        processor.connect(audioContext.destination);
-                        return;
-                    }
-
-                    if (msg.type === "state") setState(msg.state);
-                    if (msg.type === "transcript") setTranscript(msg.text);
-                } catch { /* ignore */ }
+            if (finalTranscript.trim()) {
+                setTranscript(finalTranscript.trim());
+                setVoiceState("processing");
+                sendMessageRef.current?.(finalTranscript.trim());
             }
         };
 
-        ws.onclose = () => setState("idle");
-        ws.onerror = () => {
-            setState("idle");
-            setAvailable(false);
-            // Clean up microphone on error
-            stream.getTracks().forEach(t => t.stop());
+        recognition.onerror = (event: any) => {
+            console.warn("[Voice] Recognition error:", event.error);
+            if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+                activeRef.current = false;
+                setVoiceState("idle");
+                return;
+            }
+            // For other errors (network, no-speech), restart if still active and not speaking
+            if (activeRef.current && event.error !== "aborted" && stateRef.current !== "speaking") {
+                setTimeout(() => {
+                    if (activeRef.current && stateRef.current !== "speaking") {
+                        startRecognition();
+                    }
+                }, 500);
+            }
         };
-    }, [sessionId, available]);
 
+        recognition.onend = () => {
+            // Auto-restart ONLY if active and not in speaking/processing state
+            if (activeRef.current && stateRef.current === "listening") {
+                setTimeout(() => {
+                    if (activeRef.current && stateRef.current === "listening") {
+                        startRecognition();
+                    }
+                }, 100);
+            }
+        };
+
+        recognitionRef.current = recognition;
+
+        try {
+            recognition.start();
+        } catch (err) {
+            console.error("[Voice] Failed to start recognition:", err);
+        }
+    }, [abortRecognition, setVoiceState, voicePrefs?.language]);
+
+    // ── Stop TTS ────────────────────────────────────────────────────────
+    const stopTTS = useCallback(() => {
+        if (typeof speechSynthesis !== "undefined") {
+            speechSynthesis.cancel();
+        }
+    }, []);
+
+    // ── Speak text via TTS ──────────────────────────────────────────────
+    const speakText = useCallback((text: string) => {
+        if (typeof speechSynthesis === "undefined" || !text.trim()) return;
+
+        // Clean markdown/formatting from text before speaking
+        const clean = text
+            .replace(/\*\*(.+?)\*\*/g, "$1")
+            .replace(/\*(.+?)\*/g, "$1")
+            .replace(/`(.+?)`/g, "$1")
+            .replace(/#{1,6}\s/g, "")
+            .replace(/\[(.+?)\]\(.+?\)/g, "$1")
+            .replace(/\n{2,}/g, ". ")
+            .replace(/\n/g, " ")
+            .trim();
+
+        if (!clean) return;
+
+        // 1. Set state to speaking BEFORE touching recognition
+        setVoiceState("speaking");
+
+        // 2. Abort recognition — discard any buffered/pending results
+        abortRecognition();
+
+        const utterance = new SpeechSynthesisUtterance(clean);
+        const lang = voicePrefs?.language || "es-ES";
+        utterance.lang = lang;
+
+        // Try to find a voice matching the configured language
+        const langPrefix = lang.split("-")[0];
+        const voices = speechSynthesis.getVoices();
+        const matchedVoice = voices.find(v => v.lang.startsWith(langPrefix) && v.localService) ||
+                             voices.find(v => v.lang.startsWith(langPrefix));
+        if (matchedVoice) {
+            utterance.voice = matchedVoice;
+        }
+
+        utterance.rate = voicePrefs?.ttsRate ?? 1.05;
+        utterance.pitch = voicePrefs?.ttsPitch ?? 1.0;
+
+        utterance.onend = () => {
+            if (activeRef.current) {
+                // Wait for speaker audio to fully dissipate before re-opening the mic
+                setTimeout(() => {
+                    if (activeRef.current) {
+                        setVoiceState("listening");
+                        startRecognition();
+                    } else {
+                        setVoiceState("idle");
+                    }
+                }, POST_TTS_COOLDOWN);
+            } else {
+                setVoiceState("idle");
+            }
+        };
+
+        utterance.onerror = () => {
+            if (activeRef.current) {
+                setTimeout(() => {
+                    if (activeRef.current) {
+                        setVoiceState("listening");
+                        startRecognition();
+                    }
+                }, POST_TTS_COOLDOWN);
+            } else {
+                setVoiceState("idle");
+            }
+        };
+
+        speechSynthesis.speak(utterance);
+    }, [abortRecognition, startRecognition, setVoiceState, voicePrefs?.language, voicePrefs?.ttsRate, voicePrefs?.ttsPitch]);
+
+    // ── Public: start voice mode ────────────────────────────────────────
+    const start = useCallback(() => {
+        if (!SpeechRecognitionAPI || !sessionId) return;
+
+        activeRef.current = true;
+        lastSpokenIndexRef.current = messages?.length ?? -1;
+        setVoiceState("listening");
+        startRecognition();
+    }, [sessionId, messages?.length, startRecognition, setVoiceState]);
+
+    // ── Public: stop voice mode ─────────────────────────────────────────
     const stop = useCallback(() => {
-        // Stop microphone
-        streamRef.current?.getTracks().forEach(t => t.stop());
-        processorRef.current?.disconnect();
-        audioContextRef.current?.close();
-
-        // Close WebSocket
-        wsRef.current?.close();
-        wsRef.current = null;
-
-        setState("idle");
+        activeRef.current = false;
+        stopTTS();
+        abortRecognition();
+        recognitionRef.current = null;
+        setVoiceState("idle");
         setTranscript("");
-    }, []);
+    }, [stopTTS, abortRecognition, setVoiceState]);
 
+    // ── Public: interrupt TTS (barge-in) ────────────────────────────────
     const interrupt = useCallback(() => {
-        wsRef.current?.send(JSON.stringify({ type: "interrupt" }));
-    }, []);
+        stopTTS();
+        if (activeRef.current) {
+            setVoiceState("listening");
+            startRecognition();
+        }
+    }, [stopTTS, startRecognition, setVoiceState]);
 
-    // Cleanup on unmount
-    useEffect(() => () => stop(), [stop]);
+    // ── Watch for new assistant messages and speak them ──────────────────
+    useEffect(() => {
+        if (!activeRef.current || !messages || messages.length === 0) return;
+
+        const lastMsg = messages[messages.length - 1];
+        const currentIndex = messages.length - 1;
+
+        // Only speak new, complete assistant messages
+        if (
+            lastMsg.role === "assistant" &&
+            !lastMsg.isStreaming &&
+            currentIndex > lastSpokenIndexRef.current
+        ) {
+            lastSpokenIndexRef.current = currentIndex;
+            speakText(lastMsg.content);
+        }
+    }, [messages, speakText]);
+
+    // ── Cleanup on unmount ──────────────────────────────────────────────
+    useEffect(() => () => {
+        activeRef.current = false;
+        stopTTS();
+        abortRecognition();
+    }, [stopTTS, abortRecognition]);
 
     return {
         state,
@@ -162,21 +292,4 @@ export function useVoice(sessionId: string | null): UseVoiceReturn {
         stop,
         interrupt,
     };
-}
-
-/** Play raw PCM audio data */
-function playAudio(data: ArrayBuffer, audioContext: AudioContext) {
-    const pcm16 = new Int16Array(data);
-    const float32 = new Float32Array(pcm16.length);
-    for (let i = 0; i < pcm16.length; i++) {
-        float32[i] = pcm16[i] / 32768;
-    }
-
-    const buffer = audioContext.createBuffer(1, float32.length, 24000);
-    buffer.getChannelData(0).set(float32);
-
-    const source = audioContext.createBufferSource();
-    source.buffer = buffer;
-    source.connect(audioContext.destination);
-    source.start();
 }

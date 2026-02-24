@@ -113,7 +113,7 @@ export interface TokenPair {
 export class AuthService {
     constructor(private db: DatabaseClient) {}
 
-    /** Register a new user */
+    /** Register a new user. First user automatically becomes admin. */
     async register(email: string, password: string, name?: string): Promise<AuthUser> {
         // Check if email already exists
         const existing = await this.db.query(
@@ -124,16 +124,25 @@ export class AuthService {
             throw new Error("Email already registered");
         }
 
+        // First user gets admin role (standard pattern: first install = owner)
+        const countResult = await this.db.query("SELECT COUNT(*) FROM users");
+        const isFirstUser = parseInt(countResult.rows[0].count) === 0;
+        const role = isFirstUser ? "admin" : "user";
+
         const id = generateId("usr");
         const passwordHash = await hashPassword(password);
 
         await this.db.query(
             `INSERT INTO users (id, email, password_hash, name, role, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, 'user', NOW(), NOW())`,
-            [id, email.toLowerCase(), passwordHash, name || null],
+             VALUES ($1, $2, $3, $4, $5, NOW(), NOW())`,
+            [id, email.toLowerCase(), passwordHash, name || null, role],
         );
 
-        return { id, email: email.toLowerCase(), name: name || null, role: "user" };
+        if (isFirstUser) {
+            console.log(`[AUTH] First user "${email}" registered as admin`);
+        }
+
+        return { id, email: email.toLowerCase(), name: name || null, role };
     }
 
     /** Login and get access + refresh tokens */

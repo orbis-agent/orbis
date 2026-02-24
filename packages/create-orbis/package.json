@@ -1,7 +1,7 @@
 {
   "name": "create-orbis",
   "version": "0.1.0",
-  "description": "Scaffold a new Orbis AI agent project",
+  "description": "Scaffold a new Orbis AI agent project — voice, chat, CRM, and multi-channel support",
   "type": "module",
   "bin": {
     "create-orbis": "./dist/index.js"
@@ -18,10 +18,38 @@
     "build": "tsc",
     "dev": "tsc --watch",
     "typecheck": "tsc --noEmit",
-    "clean": "rm -rf dist",
+    "clean": "rm -rf dist tsconfig.tsbuildinfo",
+    "prepublishOnly": "npm run clean && npm run build",
     "lint": "eslint src/"
   },
-  "keywords": ["orbis", "ai", "agent", "scaffold", "cli"],
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "dist/**/*.js.map"
+  ],
+  "keywords": [
+    "orbis",
+    "ai",
+    "agent",
+    "scaffold",
+    "cli",
+    "crm",
+    "voice",
+    "chatbot",
+    "whatsapp",
+    "discord",
+    "slack",
+    "telegram"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/orbis-agent/orbis.git",
+    "directory": "packages/create-orbis"
+  },
+  "homepage": "https://github.com/orbis-agent/orbis#readme",
+  "bugs": {
+    "url": "https://github.com/orbis-agent/orbis/issues"
+  },
   "license": "MIT",
   "dependencies": {
     "chalk": "^5.3.0",

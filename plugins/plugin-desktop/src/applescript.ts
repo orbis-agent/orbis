@@ -45,6 +45,32 @@ async function runOsascript(script: string): Promise<string> {
     }
 }
 
+// ─── Helpers ────────────────────────────────────────────────────────────────
+
+/**
+ * Get the frontmost app name and its window title.
+ * Cheap AppleScript call — used by vision tools to add context.
+ */
+export async function getFrontmostApp(): Promise<{ app: string; windowTitle: string }> {
+    try {
+        const result = await runOsascript(
+            `tell application "System Events"
+                set frontApp to first application process whose frontmost is true
+                set appName to name of frontApp
+                set winTitle to ""
+                try
+                    set winTitle to name of front window of frontApp
+                end try
+                return appName & ":::" & winTitle
+            end tell`,
+        );
+        const parts = result.trim().split(":::");
+        return { app: parts[0] || "(unknown)", windowTitle: (parts[1] || "").trim() };
+    } catch {
+        return { app: "(unknown)", windowTitle: "" };
+    }
+}
+
 // ─── Tool Handlers ───────────────────────────────────────────────────────────
 
 export async function openApp(appName: string): Promise<{ app: string; status: string }> {

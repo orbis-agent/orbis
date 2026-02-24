@@ -34,6 +34,11 @@ import { ProactiveEngine as CognitionProactiveEngine } from "./cognition/proacti
 import { loadCognitionConfig } from "./cognition/config.js";
 import { logger } from "./logger.js";
 import { LoginGuard } from "./security/login-guard.js";
+import { KnowledgeBaseManager } from "./knowledge/knowledge-base.js";
+import { eventBus } from "./events/event-bus.js";
+import { loggingMiddleware } from "./events/logging-middleware.js";
+import { initWsBridge } from "./events/ws-bridge.js";
+import multer from "multer";
 
 const REFRESH_TOKEN_COOKIE = "orbis_rt";
 const REFRESH_TOKEN_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -241,7 +246,8 @@ export async function createServer() {
     // Auto-discover and load plugins
     await loadPlugins(plugins, scheduler, db);
 
-    const agent = new OrbisAgent(provider, memory, plugins, db);
+    const knowledgeBase = new KnowledgeBaseManager(db);
+    const agent = new OrbisAgent(provider, memory, plugins, db, knowledgeBase);
 
     // ─── CRM Routes ────────────────────────────────────
     const crmRouter = createCrmRouter(db);
@@ -253,7 +259,7 @@ export async function createServer() {
     setInterval(() => proactive.tick().catch(err =>
         logger.error({ err }, "Proactive tick error"),
     ), 60_000); // Every 60 seconds
-    proactive.tick().catch(() => {}); // Initial tick
+    proactive.tick().catch(() => { }); // Initial tick
 
     // Cognition-level proactive: conversation pattern analysis + suggestions
     const cognitionConfig = loadCognitionConfig();
@@ -267,19 +273,24 @@ export async function createServer() {
                  WHERE updated_at > NOW() - INTERVAL '1 hour' LIMIT 20`,
             );
             for (const row of activeUsers.rows) {
+                // Respect per-user proactive preference
+                try {
+                    const userMeta = await db.query(
+                        "SELECT metadata FROM users WHERE id = $1", [row.user_id],
+                    );
+                    const userCogPrefs = userMeta.rows[0]?.metadata?.cognitionPreferences;
+                    const proactiveEnabled = userCogPrefs?.enableProactive ?? cognitionConfig.enableProactive;
+                    if (!proactiveEnabled) continue;
+                } catch { /* on error, fall through to run */ }
+
                 const suggestions = await cognitionProactive.detectOpportunities(row.user_id);
                 if (suggestions.length > 0) {
                     log.info({ userId: row.user_id, count: suggestions.length }, "Proactive suggestions generated");
-                    // Broadcast to connected WebSocket clients
-                    for (const [, sockets] of clients) {
-                        const payload = JSON.stringify({
-                            type: "proactive.suggestions",
-                            suggestions,
-                        });
-                        for (const ws of sockets) {
-                            if (ws.readyState === 1 /* OPEN */) ws.send(payload);
-                        }
-                    }
+                    eventBus.emit({
+                        type: "proactive.suggestions",
+                        userId: row.user_id,
+                        suggestions,
+                    });
                 }
             }
         } catch (err) {
@@ -357,12 +368,18 @@ export async function createServer() {
     const wss = new WebSocketServer({
         server,
         path: "/ws",
-        maxPayload: 64 * 1024, // 64KB max message size
+        maxPayload: 600 * 1024, // 600KB max (vision frames can be ~50-100KB)
         ...(verifyClient ? { verifyClient } : {}),
     });
 
     // Track connected clients by session
     const clients = new Map<string, Set<WebSocket>>();
+    // Track latest vision frame per session (in-memory only, never persisted)
+    const visionFrames = new Map<string, Buffer>();
+
+    // ─── EventBus wiring ──────────────────────────────────
+    eventBus.use(loggingMiddleware);
+    const unwsBridge = initWsBridge(clients);
 
     function broadcast(sessionId: string, event: OrbisEvent) {
         const sockets = clients.get(sessionId);
@@ -410,7 +427,10 @@ export async function createServer() {
         ws.on("close", () => {
             if (authTimeout) clearTimeout(authTimeout);
             clients.get(sessionId)?.delete(ws);
-            if (clients.get(sessionId)?.size === 0) clients.delete(sessionId);
+            if (clients.get(sessionId)?.size === 0) {
+                clients.delete(sessionId);
+                visionFrames.delete(sessionId);
+            }
         });
 
         ws.on("message", async (raw) => {
@@ -466,6 +486,19 @@ export async function createServer() {
                     return;
                 }
 
+                // ─── Vision Frame from client camera ──────────
+                if (msg.type === "vision.frame") {
+                    try {
+                        const frameData = Buffer.from(msg.data, "base64");
+                        if (frameData.length > 500 * 1024) {
+                            ws.send(JSON.stringify({ type: "error", message: "Vision frame too large" }));
+                            return;
+                        }
+                        visionFrames.set(sessionId, frameData);
+                    } catch { /* ignore malformed frames */ }
+                    return;
+                }
+
                 // ─── Tool Approval Response from client ──────────
                 if (msg.type === "tool_approval") {
                     const { approvalId, approved } = msg;
@@ -510,13 +543,15 @@ export async function createServer() {
                                 log.warn({ approvalId, toolName, sessionId }, "Tool approval timed out");
                             }, APPROVAL_TIMEOUT);
 
-                            pendingApprovals.set(approvalId, { resolve: (approved: boolean) => {
-                                if (approved) {
-                                    // Approve the entire category (all desktop_*, all email_*, etc.)
-                                    approvedCategories.add(category);
-                                }
-                                resolve(approved);
-                            }, timer });
+                            pendingApprovals.set(approvalId, {
+                                resolve: (approved: boolean) => {
+                                    if (approved) {
+                                        // Approve the entire category (all desktop_*, all email_*, etc.)
+                                        approvedCategories.add(category);
+                                    }
+                                    resolve(approved);
+                                }, timer
+                            });
 
                             broadcast(sessionId, {
                                 type: "tool.approval_required",
@@ -530,13 +565,29 @@ export async function createServer() {
                     });
 
                     try {
+                        // Signal stream start
+                        ws.send(JSON.stringify({ type: "stream.start" }));
+
+                        // Get latest vision frame for this session (if camera is active)
+                        const visionFrame = visionFrames.get(sessionId);
+
                         const result = await agent.processMessage(
                             sessionId,
                             wsUserId,
                             msg.content,
                             (msg.channel as SessionChannel) || "web",
                             (event) => broadcast(sessionId, event),
+                            // Text streaming callback
+                            (text: string) => {
+                                if (ws.readyState === WebSocket.OPEN) {
+                                    ws.send(JSON.stringify({ type: "stream.delta", text }));
+                                }
+                            },
+                            visionFrame,
                         );
+
+                        // Signal stream end + send full response for metadata
+                        ws.send(JSON.stringify({ type: "stream.end" }));
                         ws.send(JSON.stringify({ type: "response", content: result }));
                     } finally {
                         agent.clearApprovalHandler();
@@ -695,6 +746,54 @@ export async function createServer() {
 
     // ─── Protected API Routes ───────────────────────────
 
+    app.get("/api/sessions", requireAuth, async (req: AuthenticatedRequest, res) => {
+        try {
+            const limit = Math.min(parseInt(req.query.limit as string || "50", 10), 100);
+            const result = await db.query(
+                `SELECT s.id, s.channel, s.status, s.created_at, s.updated_at,
+                        (SELECT content::text
+                         FROM messages m
+                         WHERE m.session_id = s.id AND m.role = 'user'
+                         ORDER BY m.created_at ASC LIMIT 1
+                        ) as first_message
+                 FROM sessions s
+                 WHERE s.user_id = $1 AND s.status != 'cancelled'
+                   AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)
+                 ORDER BY s.updated_at DESC
+                 LIMIT $2`,
+                [req.userId!, limit],
+            );
+
+            const sessions = result.rows.map((row: any) => {
+                let title = "New chat";
+                if (row.first_message) {
+                    try {
+                        // content is JSONB — could be a JSON string or raw text
+                        const parsed = typeof row.first_message === "string" && row.first_message.startsWith('"')
+                            ? JSON.parse(row.first_message)
+                            : row.first_message;
+                        const text = typeof parsed === "string" ? parsed : String(parsed);
+                        title = text.length > 60 ? text.substring(0, 60) + "..." : text;
+                    } catch {
+                        title = row.first_message.substring(0, 60);
+                    }
+                }
+                return {
+                    id: row.id,
+                    channel: row.channel,
+                    status: row.status,
+                    title,
+                    createdAt: row.created_at,
+                    updatedAt: row.updated_at,
+                };
+            });
+
+            res.json(sessions);
+        } catch (err) {
+            res.status(500).json(safeError(err));
+        }
+    });
+
     app.post("/api/sessions", requireAuth, rateLimit, async (req: AuthenticatedRequest, res) => {
         try {
             const { channel } = req.body;
@@ -779,6 +878,80 @@ export async function createServer() {
         }
     });
 
+    // ─── Knowledge Base ──────────────────────────────────
+
+    const kbUpload = multer({
+        dest: "uploads/",
+        limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
+        fileFilter: (_req, file, cb) => {
+            const allowed = [
+                "application/pdf", "text/plain", "text/markdown", "text/csv",
+                "application/json", "text/x-markdown",
+            ];
+            // Also allow by extension for browsers that don't set MIME correctly
+            const ext = file.originalname.split(".").pop()?.toLowerCase();
+            if (allowed.includes(file.mimetype) || ["pdf", "txt", "md", "csv", "json"].includes(ext || "")) {
+                cb(null, true);
+            } else {
+                cb(new Error("Unsupported file type. Accepted: PDF, TXT, MD, CSV, JSON"));
+            }
+        },
+    });
+
+    app.get("/api/knowledge", requireAuth, async (req: AuthenticatedRequest, res) => {
+        try {
+            const docs = await knowledgeBase.listDocuments(req.userId!);
+            res.json(docs);
+        } catch (err) {
+            res.status(500).json(safeError(err));
+        }
+    });
+
+    app.post("/api/knowledge/upload", requireAuth, kbUpload.single("file"), async (req: AuthenticatedRequest, res) => {
+        try {
+            const file = (req as any).file;
+            if (!file) {
+                res.status(400).json({ error: "No file uploaded" });
+                return;
+            }
+
+            const docId = await knowledgeBase.addDocument(
+                req.userId!,
+                file.path,
+                file.originalname,
+                file.mimetype,
+                file.size,
+            );
+
+            res.json({ id: docId, filename: file.originalname });
+        } catch (err) {
+            res.status(500).json(safeError(err));
+        }
+    });
+
+    app.delete("/api/knowledge/:id", requireAuth, async (req: AuthenticatedRequest, res) => {
+        try {
+            await knowledgeBase.deleteDocument(req.params.id as string, req.userId!);
+            res.json({ ok: true });
+        } catch (err) {
+            res.status(500).json(safeError(err));
+        }
+    });
+
+    app.get("/api/knowledge/search", requireAuth, async (req: AuthenticatedRequest, res) => {
+        try {
+            const query = req.query.q as string;
+            if (!query) {
+                res.status(400).json({ error: "Query parameter 'q' is required" });
+                return;
+            }
+            const results = await knowledgeBase.search(query, req.userId!);
+            res.json(results);
+        } catch (err) {
+            res.status(500).json(safeError(err));
+        }
+    });
+
     // ─── User Prompt Preferences ──────────────────────────
 
     app.get("/api/preferences/prompt", requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -823,6 +996,201 @@ export async function createServer() {
         } catch (err) {
             res.status(500).json(safeError(err));
         }
+    });
+
+    // ─── Generic User Preferences (cognition, voice, vision, security) ────
+
+    const ALLOWED_PREF_KEYS = ["cognitionPreferences", "voicePreferences", "visionPreferences", "securityPreferences"] as const;
+    type PrefKey = typeof ALLOWED_PREF_KEYS[number];
+
+    for (const prefKey of ALLOWED_PREF_KEYS) {
+        const route = `/api/preferences/${prefKey.replace("Preferences", "")}`;
+
+        app.get(route, requireAuth, async (req: AuthenticatedRequest, res) => {
+            try {
+                const result = await db.query("SELECT metadata FROM users WHERE id = $1", [req.userId!]);
+                res.json(result.rows[0]?.metadata?.[prefKey] || {});
+            } catch (err) {
+                res.status(500).json(safeError(err));
+            }
+        });
+
+        app.put(route, requireAuth, async (req: AuthenticatedRequest, res) => {
+            try {
+                const prefs = req.body || {};
+                await db.query(
+                    `UPDATE users SET metadata = jsonb_set(
+                        COALESCE(metadata, '{}'::jsonb), $1::text[], $2::jsonb
+                    ), updated_at = NOW() WHERE id = $3`,
+                    [`{${prefKey}}`, JSON.stringify(prefs), req.userId!],
+                );
+                res.json(prefs);
+            } catch (err) {
+                log.error({ err, prefKey }, "Failed to save preferences");
+                res.status(500).json(safeError(err));
+            }
+        });
+    }
+
+    // ─── Integrations Status ────────────────────────────
+
+    app.get("/api/integrations/status", requireAuth, async (req: AuthenticatedRequest, res) => {
+        // Check DB-stored tokens alongside env vars
+        let dbTokens: Record<string, Record<string, string>> = {};
+        try {
+            const result = await db.query("SELECT metadata FROM users WHERE id = $1", [req.userId!]);
+            dbTokens = result.rows[0]?.metadata?.integrationTokens || {};
+        } catch { /* ignore */ }
+
+        const hasToken = (intgId: string, key: string): boolean =>
+            !!process.env[key] || !!(dbTokens[intgId]?.[key]);
+
+        const integrations = [
+            {
+                id: "whatsapp",
+                name: "WhatsApp",
+                package: "@orbis/whatsapp",
+                startCmd: "npm run whatsapp",
+                configured: true, // WhatsApp uses QR pairing via Baileys — no API key needed
+                envVars: [
+                    { key: "WHATSAPP_AUTH_DIR", set: !!process.env.WHATSAPP_AUTH_DIR, required: false },
+                ],
+                setupSteps: [
+                    "Ejecuta: npm run whatsapp",
+                    "Escanea el codigo QR con WhatsApp en tu telefono",
+                    "La sesion se guarda automaticamente en ./whatsapp-auth/",
+                ],
+                features: ["Mensajes de texto", "Mensajes de voz (STT)", "Sesiones por contacto", "Auto-reconexion"],
+            },
+            {
+                id: "discord",
+                name: "Discord",
+                package: "@orbis/discord",
+                startCmd: "npm run discord",
+                configured: hasToken("discord", "DISCORD_BOT_TOKEN"),
+                envVars: [
+                    { key: "DISCORD_BOT_TOKEN", set: hasToken("discord", "DISCORD_BOT_TOKEN"), required: true },
+                    { key: "DISCORD_CLIENT_ID", set: hasToken("discord", "DISCORD_CLIENT_ID"), required: false },
+                ],
+                setupSteps: [
+                    "Sigue la guia de configuracion abajo",
+                    "Pega tu Bot Token en el campo de Tokens de Acceso",
+                    "Ejecuta: npm run discord",
+                ],
+                features: ["DMs y menciones", "Slash commands: /ask, /tools, /reset", "Sesiones por thread", "Typing indicator"],
+            },
+            {
+                id: "slack",
+                name: "Slack",
+                package: "@orbis/slack",
+                startCmd: "npm run slack",
+                configured: hasToken("slack", "SLACK_BOT_TOKEN"),
+                envVars: [
+                    { key: "SLACK_BOT_TOKEN", set: hasToken("slack", "SLACK_BOT_TOKEN"), required: true },
+                    { key: "SLACK_APP_TOKEN", set: hasToken("slack", "SLACK_APP_TOKEN"), required: false },
+                    { key: "SLACK_SIGNING_SECRET", set: hasToken("slack", "SLACK_SIGNING_SECRET"), required: false },
+                ],
+                setupSteps: [
+                    "Sigue la guia de configuracion abajo",
+                    "Pega tus tokens en los campos de Tokens de Acceso",
+                    "Ejecuta: npm run slack",
+                ],
+                features: ["DMs y @menciones", "Slash commands: /orbis, /orbis-tools", "Respuestas en threads", "Socket Mode"],
+            },
+            {
+                id: "telegram",
+                name: "Telegram",
+                package: "@orbis/voice",
+                startCmd: "npm run voice",
+                configured: hasToken("telegram", "TELEGRAM_BOT_TOKEN"),
+                envVars: [
+                    { key: "TELEGRAM_BOT_TOKEN", set: hasToken("telegram", "TELEGRAM_BOT_TOKEN"), required: true },
+                ],
+                setupSteps: [
+                    "Sigue la guia de configuracion abajo",
+                    "Pega tu Bot Token en el campo de Tokens de Acceso",
+                    "Ejecuta: npm run voice",
+                ],
+                features: ["Mensajes de texto", "Mensajes de voz", "Sesiones por chat"],
+            },
+        ];
+
+        res.json(integrations);
+    });
+
+    // ─── Integration Token Config (save/load from DB) ───
+
+    app.get("/api/integrations/config", requireAuth, async (req: AuthenticatedRequest, res) => {
+        try {
+            const result = await db.query("SELECT metadata FROM users WHERE id = $1", [req.userId!]);
+            const tokens = result.rows[0]?.metadata?.integrationTokens || {};
+            // Mask token values for security (show first 8 chars + ...)
+            const masked: Record<string, Record<string, string>> = {};
+            for (const [intgId, vars] of Object.entries(tokens)) {
+                masked[intgId] = {};
+                for (const [key, val] of Object.entries(vars as Record<string, string>)) {
+                    masked[intgId][key] = val ? val.substring(0, 8) + "..." : "";
+                }
+            }
+            res.json(masked);
+        } catch (err) {
+            res.status(500).json(safeError(err));
+        }
+    });
+
+    app.put("/api/integrations/config/:integrationId", requireAuth, async (req: AuthenticatedRequest, res) => {
+        try {
+            const integrationId = req.params.integrationId as string;
+            const allowedIds = ["whatsapp", "discord", "slack", "telegram"];
+            if (!allowedIds.includes(integrationId)) {
+                res.status(400).json({ error: "Invalid integration ID" });
+                return;
+            }
+            const tokens: Record<string, string> = {};
+            for (const [key, val] of Object.entries(req.body || {})) {
+                if (typeof val === "string" && val.trim()) {
+                    tokens[key] = val.trim();
+                }
+            }
+
+            // Merge with existing tokens (preserve other integrations)
+            const existing = await db.query("SELECT metadata FROM users WHERE id = $1", [req.userId!]);
+            const currentTokens: Record<string, Record<string, string>> = existing.rows[0]?.metadata?.integrationTokens || {};
+            currentTokens[integrationId] = tokens;
+
+            await db.query(
+                `UPDATE users SET metadata = jsonb_set(
+                    COALESCE(metadata, '{}'::jsonb), '{integrationTokens}', $1::jsonb
+                ), updated_at = NOW() WHERE id = $2`,
+                [JSON.stringify(currentTokens), req.userId!],
+            );
+            res.json({ success: true, integration: integrationId });
+        } catch (err) {
+            log.error({ err }, "Failed to save integration tokens");
+            res.status(500).json(safeError(err));
+        }
+    });
+
+    // Internal endpoint — integration packages call this on startup (localhost only)
+    app.get("/api/internal/integration-config/:integrationId", (req, res) => {
+        const ip = req.ip || req.socket.remoteAddress || "";
+        const isLocal = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(ip);
+        if (!isLocal) {
+            res.status(403).json({ error: "Internal endpoint — localhost only" });
+            return;
+        }
+        const integrationId = req.params.integrationId as string;
+        // Find first user that has tokens configured for this integration
+        db.query(
+            `SELECT metadata->'integrationTokens'->$1 AS tokens
+             FROM users WHERE metadata->'integrationTokens'->$1 IS NOT NULL LIMIT 1`,
+            [integrationId],
+        ).then(result => {
+            const tokens = result.rows[0]?.tokens || {};
+            res.json(tokens);
+        }).catch(err => {
+            res.status(500).json(safeError(err));
+        });
     });
 
     // ─── Scheduler REST API ─────────────────────────────
@@ -1013,6 +1381,7 @@ export async function createServer() {
         logger.info({ signal }, "Shutting down gracefully");
 
         scheduler.stop();
+        unwsBridge();
 
         // Close WebSocket connections
         for (const [, sockets] of clients) {

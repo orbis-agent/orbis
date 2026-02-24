@@ -14,7 +14,7 @@
 
 import type { OrbisPlugin, ToolResult, ToolContext } from "@orbis/shared";
 import { tools } from "./tools.js";
-import { openApp, closeApp, listWindows, sendKeystroke, runScript } from "./applescript.js";
+import { openApp, closeApp, listWindows, sendKeystroke, runScript, getFrontmostApp } from "./applescript.js";
 import { click, typeText, checkCliclick } from "./input.js";
 import { initVision, screenshotHandler, findElement, readScreen } from "./vision.js";
 
@@ -75,7 +75,18 @@ const plugin: OrbisPlugin = {
                 // ─── Layer 1: AppleScript (FREE) ─────────────────────
                 case "desktop_open_app": {
                     const data = await openApp(params.app_name as string);
-                    return { success: true, data };
+                    // Wait briefly for app to come to foreground, then verify
+                    await new Promise(r => setTimeout(r, 500));
+                    const front = await getFrontmostApp();
+                    return {
+                        success: true,
+                        data: {
+                            ...data,
+                            frontmostApp: front.app,
+                            windowTitle: front.windowTitle,
+                            verified: front.app.toLowerCase().includes(String(params.app_name).toLowerCase().split(".")[0]),
+                        },
+                    };
                 }
 
                 case "desktop_close_app": {
@@ -113,6 +124,8 @@ const plugin: OrbisPlugin = {
 
                 // ─── Layer 2: Direct Input (FREE) ────────────────────
                 case "desktop_click": {
+                    // Check frontmost app BEFORE clicking so the agent knows where the click lands
+                    const preClickApp = await getFrontmostApp();
                     const data = await click(
                         params.x as number,
                         params.y as number,
@@ -120,13 +133,28 @@ const plugin: OrbisPlugin = {
                     );
                     return {
                         success: true,
-                        data: { ...data, action: `Clicked at (${data.x}, ${data.y}) — ${data.type} click` },
+                        data: {
+                            ...data,
+                            action: `Clicked at (${data.x}, ${data.y}) — ${data.type} click`,
+                            frontmostApp: preClickApp.app,
+                            windowTitle: preClickApp.windowTitle,
+                        },
                     };
                 }
 
                 case "desktop_type_text": {
+                    // Check where text will be typed
+                    const preTypeApp = await getFrontmostApp();
                     const data = await typeText(params.text as string);
-                    return { success: true, data };
+                    return {
+                        success: true,
+                        data: {
+                            ...data,
+                            frontmostApp: preTypeApp.app,
+                            windowTitle: preTypeApp.windowTitle,
+                            warning: `Text was typed into "${preTypeApp.app}"${preTypeApp.windowTitle ? ` (${preTypeApp.windowTitle})` : ""}. Verify this is correct.`,
+                        },
+                    };
                 }
 
                 // ─── Layer 3: Vision (COSTLY) ────────────────────────
@@ -150,6 +178,8 @@ const plugin: OrbisPlugin = {
                         data: {
                             ...data,
                             action: `Found element "${params.description}" at (${data.x}, ${data.y}) — confidence: ${data.confidence}`,
+                            warning: `ACTIVE APP: "${data.frontmostApp}"${data.windowTitle ? ` — "${data.windowTitle}"` : ""}. ` +
+                                `STOP and switch apps if this is NOT the app you intend to interact with.`,
                         },
                     };
                 }
@@ -157,7 +187,14 @@ const plugin: OrbisPlugin = {
                 case "desktop_read_screen": {
                     const region = params.region as { x: number; y: number; width: number; height: number } | undefined;
                     const data = await readScreen(params.prompt as string, region);
-                    return { success: true, data };
+                    return {
+                        success: true,
+                        data: {
+                            ...data,
+                            warning: `ACTIVE APP: "${data.frontmostApp}"${data.windowTitle ? ` — "${data.windowTitle}"` : ""}. ` +
+                                `Verify this is the correct app before proceeding.`,
+                        },
+                    };
                 }
 
                 default:

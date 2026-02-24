@@ -1,23 +1,36 @@
-import React, { useState, Suspense, lazy } from "react";
-import { Orb } from "../components/orb/Orb.js";
-import { Chat } from "../components/chat/Chat.js";
+import React, { useState, useEffect, Suspense, lazy } from "react";
+import { ChatLayout } from "../components/chat/ChatLayout.js";
 import { ToolApproval } from "../components/chat/ToolApproval.js";
-import { useVoice } from "../hooks/useVoice.js";
+import { useVoice, type VoicePrefs } from "../hooks/useVoice.js";
 import { useAgent } from "../hooks/useAgent.js";
+import { useVision, type VisionPrefs } from "../hooks/useVision.js";
 import { useAuth } from "../auth/AuthContext.js";
 import { Sidebar, type View } from "../components/ui/Sidebar.js";
+import { apiFetch } from "../auth/api.js";
 const DashboardPage = lazy(() => import("../pages/DashboardPage.js").then(m => ({ default: m.DashboardPage })));
 const ContactsPage = lazy(() => import("../pages/ContactsPage.js").then(m => ({ default: m.ContactsPage })));
 const CalendarPage = lazy(() => import("../pages/CalendarPage.js").then(m => ({ default: m.CalendarPage })));
 const InvoicesPage = lazy(() => import("../pages/InvoicesPage.js").then(m => ({ default: m.InvoicesPage })));
 const DealsPage = lazy(() => import("../pages/DealsPage.js").then(m => ({ default: m.DealsPage })));
+const SettingsPage = lazy(() => import("../pages/SettingsPage.js").then(m => ({ default: m.SettingsPage })));
+const HelpPage = lazy(() => import("../pages/HelpPage.js").then(m => ({ default: m.HelpPage })));
 
 export function App() {
     const [view, setView] = useState<View>("agent");
-    const [mode, setMode] = useState<"voice" | "text">("text");
     const { user, logout } = useAuth();
     const agent = useAgent();
-    const voice = useVoice(agent.sessionId);
+
+    // Load user voice & vision preferences from the API
+    const [voicePrefs, setVoicePrefs] = useState<VoicePrefs | undefined>();
+    const [visionPrefs, setVisionPrefs] = useState<VisionPrefs | undefined>();
+
+    useEffect(() => {
+        apiFetch<VoicePrefs>("/api/preferences/voice").then(setVoicePrefs).catch(() => {});
+        apiFetch<VisionPrefs>("/api/preferences/vision").then(setVisionPrefs).catch(() => {});
+    }, []);
+
+    const voice = useVoice(agent.sessionId, agent.sendMessage, agent.messages, voicePrefs);
+    const vision = useVision(agent.sessionId, agent.sendVisionFrame, visionPrefs);
 
     return (
         <div style={{
@@ -37,17 +50,15 @@ export function App() {
             {/* Content Area */}
             <div style={{
                 flex: 1,
-                overflow: "auto",
-                background: view === "agent"
-                    ? "radial-gradient(ellipse at center, #0d1117 0%, #010409 100%)"
-                    : "#0d1117",
+                overflow: view === "agent" ? "hidden" : "auto",
+                background: view === "agent" ? "#010409" : "#0d1117",
             }}>
                 {view === "agent" && (
                     <AgentView
-                        mode={mode}
-                        setMode={setMode}
                         agent={agent}
                         voice={voice}
+                        vision={vision}
+                        userName={user?.name || user?.email}
                     />
                 )}
                 <Suspense fallback={<div style={{ padding: 40, color: "#8b949e" }}>Loading...</div>}>
@@ -56,120 +67,40 @@ export function App() {
                     {view === "calendar" && <CalendarPage />}
                     {view === "invoices" && <InvoicesPage />}
                     {view === "deals" && <DealsPage />}
+                    {view === "settings" && <SettingsPage />}
+                    {view === "help" && <HelpPage />}
                 </Suspense>
             </div>
         </div>
     );
 }
 
-/** The original Agent view (Orb + Chat) */
+/** Agent view — Full-screen chat layout */
 function AgentView({
-    mode,
-    setMode,
     agent,
     voice,
+    vision,
+    userName,
 }: {
-    mode: "voice" | "text";
-    setMode: (m: "voice" | "text") => void;
     agent: ReturnType<typeof useAgent>;
     voice: ReturnType<typeof useVoice>;
+    vision: ReturnType<typeof useVision>;
+    userName?: string;
 }) {
     return (
         <div style={{
             width: "100%",
             height: "100%",
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "center",
             position: "relative",
         }}>
-            {/* The Orb — always visible */}
-            <div style={{ width: "100%", height: "60%", position: "relative" }}>
-                <Orb
-                    state={voice.state}
-                    isListening={voice.isListening}
-                    isSpeaking={voice.isSpeaking}
-                    onClick={() => voice.isListening ? voice.stop() : voice.start()}
-                />
-            </div>
+            <ChatLayout
+                agent={agent}
+                voice={voice}
+                vision={vision}
+                userName={userName}
+            />
 
-            {/* Status */}
-            <div style={{
-                padding: "12px 24px",
-                color: "#8b949e",
-                fontSize: "14px",
-                textAlign: "center",
-            }}>
-                {voice.state === "idle" && (voice.isAvailable ? "Click the orb to start talking" : "Voice server offline — use text mode")}
-                {voice.state === "listening" && "Listening..."}
-                {voice.state === "processing" && "Thinking..."}
-                {voice.state === "speaking" && "Speaking..."}
-                {voice.transcript && (
-                    <div style={{ marginTop: 8, color: "#c9d1d9", fontStyle: "italic" }}>
-                        &quot;{voice.transcript}&quot;
-                    </div>
-                )}
-            </div>
-
-            {/* Mode toggle */}
-            <div style={{
-                position: "absolute",
-                bottom: 24,
-                display: "flex",
-                gap: 12,
-            }}>
-                <button
-                    onClick={() => voice.isAvailable && setMode("voice")}
-                    style={{
-                        padding: "8px 16px",
-                        background: mode === "voice" ? "#58a6ff" : "#21262d",
-                        color: mode === "voice" ? "#0d1117" : "#8b949e",
-                        border: "1px solid #30363d",
-                        borderRadius: 8,
-                        cursor: voice.isAvailable ? "pointer" : "not-allowed",
-                        fontSize: 14,
-                        opacity: voice.isAvailable ? 1 : 0.4,
-                    }}
-                    title={voice.isAvailable ? undefined : "Voice server not running"}
-                >
-                    Voice
-                </button>
-                <button
-                    onClick={() => setMode("text")}
-                    style={{
-                        padding: "8px 16px",
-                        background: mode === "text" ? "#58a6ff" : "#21262d",
-                        color: mode === "text" ? "#0d1117" : "#8b949e",
-                        border: "1px solid #30363d",
-                        borderRadius: 8,
-                        cursor: "pointer",
-                        fontSize: 14,
-                    }}
-                >
-                    Text
-                </button>
-            </div>
-
-            {/* Chat panel (text mode) */}
-            {mode === "text" && (
-                <div style={{
-                    position: "absolute",
-                    bottom: 72,
-                    left: "50%",
-                    transform: "translateX(-50%)",
-                    width: "90%",
-                    maxWidth: 600,
-                }}>
-                    <Chat
-                        messages={agent.messages}
-                        onSend={agent.sendMessage}
-                        isLoading={agent.isLoading}
-                    />
-                </div>
-            )}
-
-            {/* Tool Approval Dialog */}
+            {/* Tool Approval Dialog — fixed overlay on top */}
             {agent.pendingApproval && (
                 <ToolApproval
                     approvalId={agent.pendingApproval.approvalId}

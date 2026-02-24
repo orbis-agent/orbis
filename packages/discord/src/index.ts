@@ -14,14 +14,39 @@
 import { Client, GatewayIntentBits, Events, REST, Routes, SlashCommandBuilder } from "discord.js";
 import type { Message, Interaction } from "discord.js";
 
-const BOT_TOKEN = process.env.DISCORD_BOT_TOKEN;
-const CLIENT_ID = process.env.DISCORD_CLIENT_ID || "";
 const CORE_API_URL = process.env.CORE_API_URL || "http://localhost:3000";
 
-if (!BOT_TOKEN) {
-    console.error("[DISCORD] DISCORD_BOT_TOKEN not set");
+// ─── Load config: try core API first, fall back to env vars ─
+
+async function loadConfig(): Promise<{ botToken: string; clientId: string }> {
+    try {
+        const res = await fetch(`${CORE_API_URL}/api/internal/integration-config/discord`);
+        if (res.ok) {
+            const data = await res.json() as Record<string, string>;
+            const botToken = data.DISCORD_BOT_TOKEN || process.env.DISCORD_BOT_TOKEN || "";
+            const clientId = data.DISCORD_CLIENT_ID || process.env.DISCORD_CLIENT_ID || "";
+            if (botToken) {
+                console.log("[DISCORD] Loaded config from Orbis dashboard");
+                return { botToken, clientId };
+            }
+        }
+    } catch { /* Core API not available, fall back to env */ }
+
+    return {
+        botToken: process.env.DISCORD_BOT_TOKEN || "",
+        clientId: process.env.DISCORD_CLIENT_ID || "",
+    };
+}
+
+const config = await loadConfig();
+
+if (!config.botToken) {
+    console.error("[DISCORD] DISCORD_BOT_TOKEN not set. Configure it in Orbis Settings > Integraciones or in your .env file.");
     process.exit(1);
 }
+
+const BOT_TOKEN = config.botToken;
+const CLIENT_ID = config.clientId;
 
 // Session tracking: channelId/threadId → sessionId
 const sessions = new Map<string, string>();

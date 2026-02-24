@@ -14,15 +14,42 @@
 import pkg from "@slack/bolt";
 const { App } = pkg;
 
-const SLACK_BOT_TOKEN = process.env.SLACK_BOT_TOKEN;
-const SLACK_APP_TOKEN = process.env.SLACK_APP_TOKEN; // For Socket Mode
-const SLACK_SIGNING_SECRET = process.env.SLACK_SIGNING_SECRET || "";
 const CORE_API_URL = process.env.CORE_API_URL || "http://localhost:3000";
 
-if (!SLACK_BOT_TOKEN) {
-    console.error("[SLACK] SLACK_BOT_TOKEN not set");
+// ─── Load config: try core API first, fall back to env vars ─
+
+async function loadConfig(): Promise<{ botToken: string; appToken: string; signingSecret: string }> {
+    try {
+        const res = await fetch(`${CORE_API_URL}/api/internal/integration-config/slack`);
+        if (res.ok) {
+            const data = await res.json() as Record<string, string>;
+            const botToken = data.SLACK_BOT_TOKEN || process.env.SLACK_BOT_TOKEN || "";
+            const appToken = data.SLACK_APP_TOKEN || process.env.SLACK_APP_TOKEN || "";
+            const signingSecret = data.SLACK_SIGNING_SECRET || process.env.SLACK_SIGNING_SECRET || "";
+            if (botToken) {
+                console.log("[SLACK] Loaded config from Orbis dashboard");
+                return { botToken, appToken, signingSecret };
+            }
+        }
+    } catch { /* Core API not available, fall back to env */ }
+
+    return {
+        botToken: process.env.SLACK_BOT_TOKEN || "",
+        appToken: process.env.SLACK_APP_TOKEN || "",
+        signingSecret: process.env.SLACK_SIGNING_SECRET || "",
+    };
+}
+
+const config = await loadConfig();
+
+if (!config.botToken) {
+    console.error("[SLACK] SLACK_BOT_TOKEN not set. Configure it in Orbis Settings > Integraciones or in your .env file.");
     process.exit(1);
 }
+
+const SLACK_BOT_TOKEN = config.botToken;
+const SLACK_APP_TOKEN = config.appToken;
+const SLACK_SIGNING_SECRET = config.signingSecret;
 
 // Session tracking: threadTs or channelId → sessionId
 const sessions = new Map<string, string>();

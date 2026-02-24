@@ -1,31 +1,32 @@
 #!/usr/bin/env node
 
 /**
- * create-orbis — Interactive CLI to scaffold a new Orbis AI agent project.
+ * create-orbis — Interactive CLI to bootstrap a new Orbis AI agent.
  *
  * Usage: npx create-orbis [project-name]
  *
- * Guided onboarding wizard that:
- * 1. Asks where you're deploying (local PC vs VPS)
- * 2. Configures LLM provider + API key
- * 3. Selects channels, plugins, cognitive layers
- * 4. Creates admin account with strong password
- * 5. Generates JWT_SECRET automatically
- * 6. Sets HOST=127.0.0.1 (never exposes ports to network)
- * 7. Scaffolds project with all configs + security defaults
+ * Complete onboarding:
+ * 1. Checks prerequisites (git, node >= 20, docker)
+ * 2. Guided wizard: provider, channels, plugins, cognition, admin, agent
+ * 3. Clones the Orbis monorepo from GitHub
+ * 4. Writes .env with all configuration
+ * 5. Installs npm dependencies
+ * 6. Starts PostgreSQL via Docker and runs migrations
+ * 7. Creates admin user and configures agent via API
+ * 8. Ready to use
  */
 
 import inquirer from "inquirer";
 import chalk from "chalk";
 import ora from "ora";
 import { resolve, join } from "path";
-import { mkdirSync, writeFileSync, existsSync, chmodSync } from "fs";
-import { execSync } from "child_process";
+import { writeFileSync, existsSync, mkdirSync, rmSync } from "fs";
+import { execSync, spawn, type ChildProcess } from "child_process";
 import { randomBytes } from "crypto";
 import { generateEnv } from "./generators/env.js";
-import { generateDockerCompose } from "./generators/docker-compose.js";
-import { generatePackageJson } from "./generators/package-json.js";
 import type { OrbisConfig } from "./types.js";
+
+const REPO_URL = "https://github.com/orbis-agent/orbis.git";
 
 const ORBIS_BANNER = `
 ${chalk.cyan("╔═══════════════════════════════════════════════════╗")}
@@ -48,13 +49,138 @@ function validatePassword(password: string): true | string {
     return true;
 }
 
+// ─── Prerequisites ──────────────────────────────────────
+
+interface Prerequisites {
+    git: boolean;
+    gitVersion: string;
+    node: boolean;
+    nodeVersion: string;
+    docker: boolean;
+    dockerVersion: string;
+    compose: boolean;
+}
+
+function checkPrerequisites(): Prerequisites {
+    const result: Prerequisites = {
+        git: false, gitVersion: "",
+        node: false, nodeVersion: "",
+        docker: false, dockerVersion: "",
+        compose: false,
+    };
+
+    try {
+        result.gitVersion = execSync("git --version", { stdio: "pipe" })
+            .toString().trim().replace("git version ", "");
+        result.git = true;
+    } catch { /* not installed */ }
+
+    try {
+        result.nodeVersion = execSync("node -v", { stdio: "pipe" }).toString().trim();
+        const major = parseInt(result.nodeVersion.replace("v", "").split(".")[0]);
+        result.node = major >= 20;
+    } catch { /* not installed */ }
+
+    try {
+        result.dockerVersion = execSync("docker --version", { stdio: "pipe" })
+            .toString().trim().replace(/Docker version\s+/, "").split(",")[0];
+        result.docker = true;
+    } catch { /* not installed */ }
+
+    try {
+        execSync("docker compose version", { stdio: "pipe" });
+        result.compose = true;
+    } catch { /* not installed */ }
+
+    return result;
+}
+
+// ─── API Helpers ────────────────────────────────────────
+
+async function apiCall(
+    port: number,
+    method: string,
+    path: string,
+    body?: unknown,
+    token?: string,
+): Promise<Record<string, unknown>> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    const res = await fetch(`http://localhost:${port}${path}`, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+    });
+
+    const data = await res.json() as Record<string, unknown>;
+    if (!res.ok) throw new Error((data.error as string) || `HTTP ${res.status}`);
+    return data;
+}
+
+async function waitForApi(port: number, maxAttempts = 45): Promise<boolean> {
+    for (let i = 0; i < maxAttempts; i++) {
+        try {
+            const res = await fetch(`http://localhost:${port}/health`);
+            if (res.ok) return true;
+        } catch { /* server not ready yet */ }
+        await new Promise(r => setTimeout(r, 2000));
+    }
+    return false;
+}
+
+function sleep(ms: number): Promise<void> {
+    return new Promise(r => setTimeout(r, ms));
+}
+
 // ─── Main Wizard ────────────────────────────────────────
 
 async function main(): Promise<void> {
     console.log(ORBIS_BANNER);
     console.log(chalk.gray("  Setup wizard — follow the steps to configure your agent\n"));
 
-    // ── Step 1: Project name ────────────────────────────
+    // ═════════════════════════════════════════════════════
+    // PREREQUISITES
+    // ═════════════════════════════════════════════════════
+
+    console.log(chalk.cyan.bold("  Checking prerequisites...\n"));
+
+    const prereqs = checkPrerequisites();
+
+    if (prereqs.git) {
+        console.log(chalk.green("  ✓") + ` Git ${chalk.gray(prereqs.gitVersion)}`);
+    } else {
+        console.log(chalk.red("  ✗") + " Git — " + chalk.red("required"));
+        console.log(chalk.gray("    Install: https://git-scm.com/downloads"));
+        process.exit(1);
+    }
+
+    if (prereqs.node) {
+        console.log(chalk.green("  ✓") + ` Node.js ${chalk.gray(prereqs.nodeVersion)}`);
+    } else {
+        console.log(chalk.red("  ✗") + " Node.js >= 20 — " + chalk.red("required"));
+        console.log(chalk.gray("    Install: https://nodejs.org/"));
+        process.exit(1);
+    }
+
+    if (prereqs.docker) {
+        console.log(chalk.green("  ✓") + ` Docker ${chalk.gray(prereqs.dockerVersion)}`);
+    } else {
+        console.log(chalk.yellow("  !") + " Docker — " + chalk.yellow("needed for database"));
+        console.log(chalk.gray("    Install: https://docker.com/get-started"));
+    }
+
+    if (prereqs.compose) {
+        console.log(chalk.green("  ✓") + " Docker Compose");
+    } else if (prereqs.docker) {
+        console.log(chalk.yellow("  !") + " Docker Compose — " + chalk.yellow("needed for database"));
+    }
+
+    console.log("");
+
+    // ═════════════════════════════════════════════════════
+    // STEP 0: PROJECT NAME
+    // ═════════════════════════════════════════════════════
 
     let projectName = process.argv[2];
 
@@ -62,17 +188,29 @@ async function main(): Promise<void> {
         const { name } = await inquirer.prompt([{
             type: "input",
             name: "name",
-            message: chalk.bold("Project name:"),
+            message: chalk.bold("Project directory name:"),
             default: "my-orbis-agent",
-            validate: (v: string) => /^[a-z0-9-_]+$/.test(v) || "Use lowercase letters, numbers, hyphens, underscores only",
+            validate: (v: string) => {
+                if (!/^[a-z0-9-_]+$/.test(v)) return "Use lowercase letters, numbers, hyphens, underscores only";
+                if (existsSync(resolve(process.cwd(), v))) return `Directory "${v}" already exists`;
+                return true;
+            },
         }]);
         projectName = name;
+    } else {
+        const dir = resolve(process.cwd(), projectName);
+        if (existsSync(dir)) {
+            console.error(chalk.red(`  Error: directory "${projectName}" already exists`));
+            process.exit(1);
+        }
     }
 
-    // ── Step 2: Deployment mode ─────────────────────────
+    // ═════════════════════════════════════════════════════
+    // STEP 1/7: DEPLOYMENT MODE
+    // ═════════════════════════════════════════════════════
 
     console.log("");
-    console.log(chalk.cyan.bold("  Step 1/6 — Where are you installing?"));
+    console.log(chalk.cyan.bold("  Step 1/7 — Where are you deploying?"));
     console.log("");
 
     const { deployment } = await inquirer.prompt([{
@@ -91,7 +229,6 @@ async function main(): Promise<void> {
         ],
     }]);
 
-    // VPS: ask for domain
     let domain: string | undefined;
     if (deployment === "vps") {
         const { domainInput } = await inquirer.prompt([{
@@ -108,9 +245,11 @@ async function main(): Promise<void> {
         console.log("");
     }
 
-    // ── Step 3: LLM Provider ────────────────────────────
+    // ═════════════════════════════════════════════════════
+    // STEP 2/7: LLM PROVIDER
+    // ═════════════════════════════════════════════════════
 
-    console.log(chalk.cyan.bold("  Step 2/6 — LLM Provider"));
+    console.log(chalk.cyan.bold("  Step 2/7 — LLM Provider"));
     console.log("");
 
     const { provider } = await inquirer.prompt([{
@@ -125,7 +264,6 @@ async function main(): Promise<void> {
         ],
     }]);
 
-    // API key prompt
     const apiKeyPrompts: Record<string, string> = {
         anthropic: "Anthropic API key (sk-ant-...):",
         openai: "OpenAI API key (sk-...):",
@@ -144,10 +282,12 @@ async function main(): Promise<void> {
         apiKey = key;
     }
 
-    // ── Step 4: Features ────────────────────────────────
+    // ═════════════════════════════════════════════════════
+    // STEP 3/7: CHANNELS & PLUGINS
+    // ═════════════════════════════════════════════════════
 
     console.log("");
-    console.log(chalk.cyan.bold("  Step 3/6 — Channels & Features"));
+    console.log(chalk.cyan.bold("  Step 3/7 — Channels & Features"));
     console.log("");
 
     const features = await inquirer.prompt([
@@ -158,6 +298,9 @@ async function main(): Promise<void> {
             choices: [
                 { name: `Web UI ${chalk.gray("— browser-based chat interface")}`, value: "web", checked: true },
                 { name: `Voice ${chalk.gray("— talk to your agent via microphone")}`, value: "voice" },
+                { name: `WhatsApp ${chalk.green("(no API key)")} ${chalk.gray("— QR pairing via Baileys")}`, value: "whatsapp" },
+                { name: `Discord ${chalk.gray("— bot for DMs, mentions, slash commands")}`, value: "discord" },
+                { name: `Slack ${chalk.gray("— bot for DMs, mentions, Socket Mode")}`, value: "slack" },
                 { name: `Telegram Bot ${chalk.gray("— requires bot token")}`, value: "telegram" },
                 { name: `API Only ${chalk.gray("— REST API for integrations")}`, value: "api", checked: true },
             ],
@@ -177,10 +320,91 @@ async function main(): Promise<void> {
         },
     ]);
 
-    // ── Step 5: Cognitive layers ─────────────────────────
+    // ── Channel token prompts ────────────────────────────
+
+    let discordToken = "";
+    let discordClientId = "";
+    let slackBotToken = "";
+    let slackAppToken = "";
+    let telegramToken = "";
+
+    if (features.channels.includes("discord")) {
+        console.log("");
+        console.log(chalk.cyan("  Discord Setup"));
+        console.log(chalk.gray(`  Create a bot at: ${chalk.underline("https://discord.com/developers/applications")}`));
+        console.log(chalk.gray("  Bot > Reset Token > copy the token\n"));
+
+        const discord = await inquirer.prompt([
+            {
+                type: "password",
+                name: "token",
+                message: "Discord Bot Token:",
+                mask: "*",
+                validate: (v: string) => v.length > 10 || "Token is required (or press Ctrl+C to skip)",
+            },
+            {
+                type: "input",
+                name: "clientId",
+                message: `Client ID ${chalk.gray("(optional, for slash commands)")}:`,
+                default: "",
+            },
+        ]);
+        discordToken = discord.token;
+        discordClientId = discord.clientId;
+    }
+
+    if (features.channels.includes("slack")) {
+        console.log("");
+        console.log(chalk.cyan("  Slack Setup"));
+        console.log(chalk.gray(`  Create an app at: ${chalk.underline("https://api.slack.com/apps")}`));
+        console.log(chalk.gray("  Install to workspace > copy Bot User OAuth Token\n"));
+
+        const slack = await inquirer.prompt([
+            {
+                type: "password",
+                name: "botToken",
+                message: "Slack Bot Token (xoxb-...):",
+                mask: "*",
+                validate: (v: string) => v.length > 10 || "Token is required",
+            },
+            {
+                type: "password",
+                name: "appToken",
+                message: `App-Level Token ${chalk.gray("(xapp-..., for Socket Mode)")}:`,
+                mask: "*",
+                default: "",
+            },
+        ]);
+        slackBotToken = slack.botToken;
+        slackAppToken = slack.appToken;
+    }
+
+    if (features.channels.includes("telegram")) {
+        console.log("");
+        console.log(chalk.cyan("  Telegram Setup"));
+        console.log(chalk.gray(`  Talk to ${chalk.underline("@BotFather")} on Telegram > /newbot > copy token\n`));
+
+        const tg = await inquirer.prompt([{
+            type: "password",
+            name: "token",
+            message: "Telegram Bot Token:",
+            mask: "*",
+            validate: (v: string) => v.length > 10 || "Token is required",
+        }]);
+        telegramToken = tg.token;
+    }
+
+    if (features.channels.includes("whatsapp")) {
+        console.log("");
+        console.log(chalk.green("  WhatsApp: No token needed! Just scan the QR code when you start the bot."));
+    }
+
+    // ═════════════════════════════════════════════════════
+    // STEP 4/7: COGNITIVE LAYERS
+    // ═════════════════════════════════════════════════════
 
     console.log("");
-    console.log(chalk.cyan.bold("  Step 4/6 — Cognitive Layers"));
+    console.log(chalk.cyan.bold("  Step 4/7 — Cognitive Layers"));
     console.log(chalk.gray("  These make your agent smarter over time\n"));
 
     const { cognition } = await inquirer.prompt([{
@@ -198,10 +422,12 @@ async function main(): Promise<void> {
         ],
     }]);
 
-    // ── Step 6: Database ────────────────────────────────
+    // ═════════════════════════════════════════════════════
+    // STEP 5/7: DATABASE
+    // ═════════════════════════════════════════════════════
 
     console.log("");
-    console.log(chalk.cyan.bold("  Step 5/6 — Database"));
+    console.log(chalk.cyan.bold("  Step 5/7 — Database"));
     console.log("");
 
     const dbAnswers = await inquirer.prompt([
@@ -218,15 +444,24 @@ async function main(): Promise<void> {
             type: "input",
             name: "databaseUrl",
             message: "PostgreSQL connection URL:",
-            when: (a: any) => a.database === "external",
+            when: (a: Record<string, unknown>) => a.database === "external",
             default: "postgresql://orbis:orbis@localhost:5432/orbis",
         },
     ]);
 
-    // ── Step 7: Admin Account ───────────────────────────
+    if (dbAnswers.database === "docker" && !prereqs.compose) {
+        console.log("");
+        console.log(chalk.yellow("  Warning: Docker Compose is not installed."));
+        console.log(chalk.yellow("  The setup will continue, but you'll need to start PostgreSQL manually."));
+        console.log(chalk.gray("  Install Docker: https://docker.com/get-started"));
+    }
+
+    // ═════════════════════════════════════════════════════
+    // STEP 6/7: ADMIN ACCOUNT
+    // ═════════════════════════════════════════════════════
 
     console.log("");
-    console.log(chalk.cyan.bold("  Step 6/6 — Admin Account"));
+    console.log(chalk.cyan.bold("  Step 6/7 — Admin Account"));
     console.log(chalk.gray("  This is your login to access Orbis\n"));
 
     const admin = await inquirer.prompt([
@@ -248,15 +483,55 @@ async function main(): Promise<void> {
             name: "confirmPassword",
             message: "Confirm password:",
             mask: "*",
-            validate: (v: string, answers: any) => v === answers.password || "Passwords do not match",
+            validate: (v: string, answers: Record<string, unknown>) =>
+                v === answers.password || "Passwords do not match",
         },
     ]);
 
-    // ── Generate JWT Secret ─────────────────────────────
+    // ═════════════════════════════════════════════════════
+    // STEP 7/7: AGENT PERSONALIZATION
+    // ═════════════════════════════════════════════════════
+
+    console.log("");
+    console.log(chalk.cyan.bold("  Step 7/7 — Agent Personalization"));
+    console.log(chalk.gray("  Customize how your agent behaves\n"));
+
+    const agentSetup = await inquirer.prompt([
+        {
+            type: "input",
+            name: "agentName",
+            message: "Agent name:",
+            default: "Orbis",
+        },
+        {
+            type: "list",
+            name: "agentTone",
+            message: "Communication tone:",
+            choices: [
+                { name: `Casual ${chalk.gray("— friendly, conversational")}`, value: "casual" },
+                { name: `Formal ${chalk.gray("— professional, structured")}`, value: "formal" },
+                { name: `Technical ${chalk.gray("— precise, developer-focused")}`, value: "technical" },
+            ],
+        },
+        {
+            type: "input",
+            name: "agentLang",
+            message: `Language ${chalk.gray("(en, es, fr, pt, de...)")}:`,
+            default: "en",
+        },
+        {
+            type: "input",
+            name: "customInstructions",
+            message: `Custom instructions ${chalk.gray("(optional, press Enter to skip)")}:`,
+            default: "",
+        },
+    ]);
+
+    // ═════════════════════════════════════════════════════
+    // BUILD CONFIG
+    // ═════════════════════════════════════════════════════
 
     const jwtSecret = randomBytes(48).toString("base64url");
-
-    // ── Build config ────────────────────────────────────
 
     const config: OrbisConfig = {
         projectName: projectName!,
@@ -266,164 +541,304 @@ async function main(): Promise<void> {
         channels: features.channels,
         plugins: features.plugins,
         cognition,
-        database: dbAnswers.database,
-        databaseUrl: dbAnswers.databaseUrl || "postgresql://orbis:orbis@localhost:5432/orbis",
+        database: dbAnswers.database as "docker" | "external",
+        databaseUrl: (dbAnswers.databaseUrl as string) || "postgresql://orbis:orbis@localhost:5432/orbis",
         adminEmail: admin.email,
         adminPassword: admin.password,
         jwtSecret,
         domain,
+        discordToken,
+        discordClientId,
+        slackBotToken,
+        slackAppToken,
+        telegramToken,
+        agentName: agentSetup.agentName,
+        agentTone: agentSetup.agentTone,
+        agentLang: agentSetup.agentLang,
+        customInstructions: agentSetup.customInstructions || undefined,
     };
 
-    // ── Scaffold ────────────────────────────────────────
+    // ═════════════════════════════════════════════════════
+    // SETUP: Clone → Configure → Install → Start
+    // ═════════════════════════════════════════════════════
 
     console.log("");
-    const spinner = ora("Creating Orbis project...").start();
+    console.log(chalk.cyan.bold("  Setting up your Orbis agent...\n"));
 
+    const projectDir = resolve(process.cwd(), config.projectName);
+    const spinner = ora();
+    const port = 3000;
+    const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+
+    // Track spawned processes for cleanup on unexpected exit
+    let coreProcess: ChildProcess | null = null;
+
+    const cleanup = () => {
+        if (coreProcess) {
+            try { coreProcess.kill("SIGTERM"); } catch { /* already dead */ }
+        }
+    };
+    process.on("SIGINT", () => { cleanup(); process.exit(1); });
+    process.on("SIGTERM", () => { cleanup(); process.exit(1); });
+
+    // ── 1. Clone repository ─────────────────────────────
+
+    spinner.start("Cloning Orbis repository...");
     try {
-        const projectDir = resolve(process.cwd(), config.projectName);
-        scaffoldProject(projectDir, config);
-        spinner.succeed("Project created!");
-
-        // Install dependencies
-        spinner.start("Installing dependencies...");
-        try {
-            execSync("npm install", { cwd: projectDir, stdio: "pipe", timeout: 120000 });
-            spinner.succeed("Dependencies installed!");
-        } catch {
-            spinner.warn("npm install failed. Run it manually after setup.");
-        }
-
-        // Start Docker if selected
-        if (config.database === "docker") {
-            spinner.start("Starting PostgreSQL via Docker...");
-            try {
-                execSync("docker compose up -d db", { cwd: projectDir, stdio: "pipe", timeout: 60000 });
-                spinner.succeed("PostgreSQL running!");
-            } catch {
-                spinner.warn("Could not start Docker. Start it manually: docker compose up -d db");
-            }
-        }
-
-        // ── Print Success ────────────────────────────────
-
-        console.log("");
-        console.log(chalk.green.bold("  Orbis is ready!"));
-        console.log("");
-
-        const hr = chalk.gray("─".repeat(55));
-        console.log(hr);
-        console.log("");
-        console.log(`  ${chalk.bold("Quick Start:")}`);
-        console.log("");
-        console.log(`  ${chalk.cyan("cd")} ${config.projectName}`);
-        if (config.database === "docker") {
-            console.log(`  ${chalk.cyan("docker compose up -d db")}  ${chalk.gray("# start database (if not running)")}`);
-        }
-        console.log(`  ${chalk.cyan("npm start")}                ${chalk.gray("# launch Orbis")}`);
-        console.log("");
-
-        if (config.channels.includes("web")) {
-            console.log(`  ${chalk.bold("Open in browser:")} ${chalk.underline.cyan("http://localhost:3002")}`);
-        }
-        console.log(`  ${chalk.bold("API endpoint:")}    ${chalk.underline.cyan("http://localhost:3000")}`);
-        console.log("");
-
-        console.log(`  ${chalk.bold("Login:")}`);
-        console.log(`  ${chalk.gray("Email:")}    ${config.adminEmail}`);
-        console.log(`  ${chalk.gray("Password:")} ${chalk.gray("(the one you just set)")}`);
-        console.log("");
-        console.log(hr);
-        console.log("");
-
-        // Security summary
-        console.log(`  ${chalk.bold("Security:")}`);
-        console.log(`  ${chalk.green("+")} Server binds to ${chalk.bold("127.0.0.1")} only (not exposed to network)`);
-        console.log(`  ${chalk.green("+")} JWT secret auto-generated (48 bytes, base64url)`);
-        console.log(`  ${chalk.green("+")} PII redaction enabled by default`);
-        console.log(`  ${chalk.green("+")} Prompt injection detection active`);
-        console.log(`  ${chalk.green("+")} Brute force protection on login`);
-        console.log(`  ${chalk.green("+")} HTTP security headers (CSP, HSTS, X-Frame-Options)`);
-        if (config.deployment === "vps") {
-            console.log("");
-            console.log(chalk.yellow(`  VPS: Use Caddy or nginx as reverse proxy for HTTPS`));
-            if (config.domain) {
-                console.log(chalk.yellow(`  CORS configured for: https://${config.domain}`));
-            }
-        }
-        console.log("");
-
-        console.log(`  ${chalk.gray("Config:")}  ${join(projectDir, ".env")}`);
-        console.log(`  ${chalk.gray("Skills:")}  ${join(projectDir, "skills/")}`);
-        console.log(`  ${chalk.gray("Docs:")}    https://github.com/orbis-ai/orbis`);
-        console.log("");
-
+        execSync(
+            `git clone --depth 1 "${REPO_URL}" "${projectDir}"`,
+            { stdio: "pipe", timeout: 120000 },
+        );
+        // Remove .git so user starts fresh (can `git init` later)
+        rmSync(join(projectDir, ".git"), { recursive: true, force: true });
+        spinner.succeed("Repository cloned");
     } catch (err) {
-        spinner.fail("Setup failed");
-        console.error(chalk.red((err as Error).message));
+        spinner.fail("Failed to clone repository");
+        console.error(chalk.gray(`  ${(err as Error).message}`));
+        console.error(chalk.gray("  Check your internet connection and try again"));
         process.exit(1);
     }
-}
 
-// ─── Scaffold Project ───────────────────────────────────
+    // ── 2. Write .env ───────────────────────────────────
 
-function scaffoldProject(dir: string, config: OrbisConfig): void {
-    // Create directory structure
-    const dirs = [
-        dir,
-        join(dir, "skills"),
-        join(dir, "data"),
-        join(dir, "logs"),
-    ];
+    spinner.start("Writing configuration...");
+    writeFileSync(join(projectDir, ".env"), generateEnv(config));
+    spinner.succeed("Configuration written (.env)");
 
-    for (const d of dirs) {
-        if (!existsSync(d)) mkdirSync(d, { recursive: true });
+    // ── 3. Create user skills directory + example ───────
+
+    const skillsDir = join(projectDir, "skills");
+    if (!existsSync(skillsDir)) mkdirSync(skillsDir, { recursive: true });
+    writeFileSync(join(skillsDir, "hello.js"), EXAMPLE_SKILL);
+
+    // ── 4. Generate Caddyfile for VPS deployments ───────
+
+    if (config.deployment === "vps") {
+        writeFileSync(join(projectDir, "Caddyfile"), generateCaddyfile(config));
+        spinner.info("Caddyfile generated for reverse proxy");
     }
 
-    // Generate files
-    writeFileSync(join(dir, "package.json"), generatePackageJson(config));
-    writeFileSync(join(dir, ".env"), generateEnv(config));
-    writeFileSync(join(dir, "docker-compose.yml"), generateDockerCompose(config));
-    writeFileSync(join(dir, ".gitignore"), GITIGNORE_TEMPLATE);
-    writeFileSync(join(dir, "orbis.config.json"), JSON.stringify(generateOrbisConfig(config), null, 2) + "\n");
+    // ── 5. Install dependencies ─────────────────────────
 
-    // Create start script with auto-open browser
-    const hasWeb = config.channels.includes("web");
-    const startScript = `#!/usr/bin/env node
-/**
- * Orbis Agent — Start Script
- * Generated by create-orbis
- */
-import { createServer } from "@orbis/core";
-${hasWeb ? `import { exec } from "child_process";
-import { platform } from "os";` : ""}
+    spinner.start("Installing dependencies (this may take a few minutes)...");
+    try {
+        execSync(`${npmCmd} install`, {
+            cwd: projectDir,
+            stdio: "pipe",
+            timeout: 600000,
+        });
+        spinner.succeed("Dependencies installed");
+    } catch {
+        spinner.warn("npm install had issues — run it again manually with: npm install");
+    }
 
-const server = await createServer();
+    // ── 6. Start PostgreSQL ─────────────────────────────
 
-const port = process.env.PORT || 3000;
-const webPort = process.env.WEB_PORT || 3002;
-const host = process.env.HOST || "127.0.0.1";
+    let dbReady = false;
 
-console.log("");
-console.log("  Orbis agent running!");
-console.log(\`  API: http://\${host}:\${port}\`);
-${hasWeb ? `console.log(\`  Web: http://\${host}:\${webPort}\`);` : ""}
-console.log("");
-${hasWeb ? `
-// Auto-open browser after short delay
-setTimeout(() => {
-    const url = \`http://localhost:\${webPort}\`;
-    const cmd = platform() === "darwin" ? "open"
-              : platform() === "win32" ? "start"
-              : "xdg-open";
-    exec(\`\${cmd} \${url}\`, () => {});
-}, 1500);
-` : ""}`;
-    writeFileSync(join(dir, "start.js"), startScript);
-    chmodSync(join(dir, "start.js"), 0o755);
+    if (config.database === "docker" && prereqs.compose) {
+        spinner.start("Starting PostgreSQL via Docker...");
+        try {
+            execSync("docker compose up -d db", {
+                cwd: projectDir,
+                stdio: "pipe",
+                timeout: 60000,
+            });
 
-    // Caddy config for VPS deployments
+            // Wait for healthy (up to 30 seconds)
+            for (let i = 0; i < 30; i++) {
+                try {
+                    execSync(
+                        "docker compose exec -T db pg_isready -U orbis",
+                        { cwd: projectDir, stdio: "pipe" },
+                    );
+                    dbReady = true;
+                    break;
+                } catch {
+                    await sleep(1000);
+                }
+            }
+
+            if (dbReady) {
+                spinner.succeed("PostgreSQL running");
+            } else {
+                spinner.warn("PostgreSQL started but may need more time to initialize");
+            }
+        } catch {
+            spinner.warn("Could not start PostgreSQL — run manually: docker compose up -d db");
+        }
+    } else if (config.database === "external") {
+        dbReady = true;
+    }
+
+    // ── 7. Register admin & configure agent via API ─────
+
+    let adminConfigured = false;
+
+    if (dbReady) {
+        spinner.start("Configuring admin account and agent...");
+
+        // Start core server temporarily
+        coreProcess = spawn(npmCmd, ["run", "core"], {
+            cwd: projectDir,
+            stdio: "pipe",
+            env: { ...process.env, PORT: String(port) },
+        });
+
+        try {
+            const apiReady = await waitForApi(port, 45);
+
+            if (apiReady) {
+                // Register admin (first user = admin automatically)
+                await apiCall(port, "POST", "/api/auth/register", {
+                    email: config.adminEmail,
+                    password: config.adminPassword,
+                    name: config.adminEmail.split("@")[0],
+                });
+
+                // Login to get token
+                const loginResult = await apiCall(port, "POST", "/api/auth/login", {
+                    email: config.adminEmail,
+                    password: config.adminPassword,
+                });
+                const tokens = loginResult.tokens as Record<string, string>;
+                const token = tokens.accessToken;
+
+                // Set agent preferences
+                const prefs: Record<string, string> = {
+                    agentName: config.agentName,
+                    tone: config.agentTone,
+                    language: config.agentLang,
+                };
+                if (config.customInstructions) {
+                    prefs.customInstructions = config.customInstructions;
+                }
+                await apiCall(port, "PUT", "/api/preferences/prompt", prefs, token);
+
+                adminConfigured = true;
+                spinner.succeed(`Admin account created (${config.adminEmail})`);
+            } else {
+                spinner.warn("Server did not start in time — configure manually: npm run onboard");
+            }
+        } catch (err) {
+            spinner.warn(`Auto-configuration: ${(err as Error).message}`);
+        }
+
+        // Stop core server
+        if (coreProcess) {
+            coreProcess.kill("SIGTERM");
+            await sleep(2000);
+            try { coreProcess.kill("SIGKILL"); } catch { /* already exited */ }
+            coreProcess = null;
+        }
+    }
+
+    // ═════════════════════════════════════════════════════
+    // SUCCESS OUTPUT
+    // ═════════════════════════════════════════════════════
+
+    console.log("");
+    console.log(chalk.green.bold("  Orbis is ready!"));
+    console.log("");
+
+    const hr = chalk.gray("─".repeat(55));
+    console.log(hr);
+    console.log("");
+    console.log(`  ${chalk.bold("Quick Start:")}`);
+    console.log("");
+    console.log(`  ${chalk.cyan("cd")} ${config.projectName}`);
+    if (!dbReady && config.database === "docker") {
+        console.log(`  ${chalk.cyan("docker compose up -d db")}  ${chalk.gray("# start database")}`);
+    }
+    console.log(`  ${chalk.cyan("npm run dev")}              ${chalk.gray("# start all services")}`);
+    console.log("");
+
+    if (config.channels.includes("web")) {
+        console.log(`  ${chalk.bold("Open in browser:")} ${chalk.underline.cyan("http://localhost:3002")}`);
+    }
+    console.log(`  ${chalk.bold("API endpoint:")}    ${chalk.underline.cyan("http://localhost:3000")}`);
+
+    // Channel-specific instructions
+    const channelNotes: string[] = [];
+    if (config.channels.includes("whatsapp")) channelNotes.push("WhatsApp: scan QR on first run");
+    if (config.channels.includes("discord")) channelNotes.push("Discord: invite bot to your server");
+    if (config.channels.includes("slack")) channelNotes.push("Slack: install app to workspace");
+    if (channelNotes.length > 0) {
+        console.log("");
+        console.log(`  ${chalk.bold("Channels:")}`);
+        for (const note of channelNotes) {
+            console.log(`  ${chalk.gray("-")} ${note}`);
+        }
+        console.log(`  ${chalk.gray("Configure tokens in Settings > Integraciones after login")}`);
+    }
+    console.log("");
+
+    console.log(`  ${chalk.bold("Login:")}`);
+    console.log(`  ${chalk.gray("Email:")}    ${config.adminEmail}`);
+    console.log(`  ${chalk.gray("Password:")} ${chalk.gray("(the one you just set)")}`);
+    if (adminConfigured) {
+        console.log(`  ${chalk.gray("Role:")}     ${chalk.green("admin")}`);
+    }
+    console.log("");
+    console.log(hr);
+    console.log("");
+
+    // Security summary
+    console.log(`  ${chalk.bold("Security:")}`);
+    console.log(`  ${chalk.green("+")} Server binds to ${chalk.bold("127.0.0.1")} only (not exposed to network)`);
+    console.log(`  ${chalk.green("+")} JWT secret auto-generated (48 bytes, base64url)`);
+    console.log(`  ${chalk.green("+")} Email encryption key auto-generated`);
+    console.log(`  ${chalk.green("+")} PII redaction enabled by default`);
+    console.log(`  ${chalk.green("+")} Prompt injection detection active`);
+    console.log(`  ${chalk.green("+")} Brute force protection on login`);
+    console.log(`  ${chalk.green("+")} HTTP security headers (CSP, HSTS, X-Frame-Options)`);
     if (config.deployment === "vps") {
-        const caddyConfig = `# Caddyfile — reverse proxy for Orbis
+        console.log("");
+        console.log(chalk.yellow(`  VPS: Use Caddy or nginx as reverse proxy for HTTPS`));
+        console.log(chalk.yellow(`  Caddyfile generated in project root`));
+        if (config.domain) {
+            console.log(chalk.yellow(`  CORS configured for: https://${config.domain}`));
+        }
+    }
+    console.log("");
+
+    // Manual fallback instructions (if auto-config failed)
+    if (!adminConfigured) {
+        console.log(hr);
+        console.log("");
+        console.log(`  ${chalk.yellow.bold("Manual setup needed:")}`);
+        console.log(`  ${chalk.gray("The admin account could not be auto-configured.")}`);
+        console.log(`  ${chalk.gray("After starting the server, run:")}`);
+        console.log("");
+        console.log(`  ${chalk.cyan("npm run onboard")}   ${chalk.gray("# interactive account setup")}`);
+        console.log(`  ${chalk.gray("  — or —")}`);
+        console.log(`  ${chalk.cyan("bash setup.sh")}     ${chalk.gray("# full setup wizard")}`);
+        console.log(`  ${chalk.gray("  — or —")}`);
+        console.log(`  ${chalk.cyan("npx tsx scripts/create-admin.ts")} ${chalk.gray("<email> <password>")}`);
+        console.log("");
+    }
+
+    // Useful commands
+    console.log(`  ${chalk.bold("Useful commands:")}`);
+    console.log(`  ${chalk.cyan("npm run dev")}        ${chalk.gray("# start all services (core + web + voice)")}`);
+    console.log(`  ${chalk.cyan("npm run core")}       ${chalk.gray("# start core server only")}`);
+    console.log(`  ${chalk.cyan("npm run web")}        ${chalk.gray("# start web UI only")}`);
+    console.log(`  ${chalk.cyan("npm run doctor")}     ${chalk.gray("# run diagnostics")}`);
+    console.log(`  ${chalk.cyan("npm run onboard")}    ${chalk.gray("# re-run account setup")}`);
+    console.log("");
+
+    console.log(`  ${chalk.gray("Config:")}  ${join(projectDir, ".env")}`);
+    console.log(`  ${chalk.gray("Skills:")}  ${join(projectDir, "skills/")}`);
+    console.log(`  ${chalk.gray("Docs:")}    https://github.com/orbis-agent/orbis`);
+    console.log("");
+    console.log(`${chalk.green.bold("  Welcome to Orbis!")}`);
+    console.log("");
+}
+
+// ─── Caddyfile Generator ────────────────────────────────
+
+function generateCaddyfile(config: OrbisConfig): string {
+    return `# Caddyfile — reverse proxy for Orbis
 # Place this at /etc/caddy/Caddyfile and run: sudo systemctl reload caddy
 #
 # Caddy automatically provisions HTTPS certificates via Let's Encrypt.
@@ -441,46 +856,9 @@ ${config.domain || "your-domain.com"} {
     reverse_proxy localhost:3002
 }
 `;
-        writeFileSync(join(dir, "Caddyfile"), caddyConfig);
-    }
-
-    // Create example skill
-    writeFileSync(join(dir, "skills", "hello.js"), EXAMPLE_SKILL);
 }
 
-function generateOrbisConfig(config: OrbisConfig): Record<string, unknown> {
-    return {
-        name: config.projectName,
-        version: "0.1.0",
-        deployment: config.deployment,
-        provider: config.provider,
-        channels: config.channels,
-        plugins: config.plugins,
-        cognition: {
-            thinking: config.cognition.includes("thinking"),
-            reflection: config.cognition.includes("reflection"),
-            evaluation: config.cognition.includes("evaluation"),
-            knowledgeGraph: config.cognition.includes("knowledgeGraph"),
-            planning: config.cognition.includes("planning"),
-            metacognition: config.cognition.includes("metacognition"),
-            proactive: config.cognition.includes("proactive"),
-        },
-        security: {
-            host: "127.0.0.1",
-            piiRedaction: true,
-            promptGuard: "warn",
-        },
-    };
-}
-
-const GITIGNORE_TEMPLATE = `node_modules/
-dist/
-.env
-*.log
-data/
-logs/
-.DS_Store
-`;
+// ─── Example Skill ──────────────────────────────────────
 
 const EXAMPLE_SKILL = `/**
  * Example Orbis skill — Hello World

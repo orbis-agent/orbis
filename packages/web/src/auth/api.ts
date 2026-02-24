@@ -121,6 +121,51 @@ export async function apiFetch<T = unknown>(
     return res.json();
 }
 
+// ─── File Upload (multipart/form-data) ───────────────────
+
+export async function apiUpload<T = unknown>(
+    path: string,
+    formData: FormData,
+): Promise<T> {
+    // Do NOT set Content-Type — browser auto-sets it with the correct boundary
+    const headers: Record<string, string> = {};
+    if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
+    }
+
+    let res = await fetch(path, {
+        method: "POST",
+        headers,
+        credentials: "include",
+        body: formData,
+    });
+
+    // On 401, try to refresh and retry once
+    if (res.status === 401 && accessToken) {
+        const refreshed = await refreshAccessToken();
+        if (refreshed) {
+            headers["Authorization"] = `Bearer ${accessToken}`;
+            res = await fetch(path, {
+                method: "POST",
+                headers,
+                credentials: "include",
+                body: formData,
+            });
+        } else {
+            clearAuth();
+            onAuthFailure?.();
+            throw new AuthError("Session expired");
+        }
+    }
+
+    if (!res.ok) {
+        const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+        throw new ApiError(data.error || `HTTP ${res.status}`, res.status);
+    }
+
+    return res.json();
+}
+
 // ─── Error Types ────────────────────────────────────────
 
 export class ApiError extends Error {

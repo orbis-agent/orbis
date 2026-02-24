@@ -5,6 +5,10 @@ export default defineConfig({
     plugins: [react()],
     server: {
         port: 3002,
+        // Separate HMR WebSocket to avoid conflicts with app /ws proxy
+        hmr: {
+            port: 3003,
+        },
         proxy: {
             "/api": "http://localhost:3000",
             "/ws": { target: "ws://localhost:3000", ws: true },

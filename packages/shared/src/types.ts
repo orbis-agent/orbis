@@ -239,18 +239,54 @@ export interface Notification {
 // ─── Event Types ────────────────────────────────────────
 
 export type OrbisEvent =
+    // ─── Session ────────────────────────────────────────
     | { type: "session.created"; session: Session }
     | { type: "session.message"; sessionId: string; message: SessionMessage }
     | { type: "session.completed"; sessionId: string }
+    // ─── Tools ──────────────────────────────────────────
     | { type: "tool.started"; sessionId: string; toolName: string }
     | { type: "tool.completed"; sessionId: string; toolName: string; result: ToolResult }
     | { type: "tool.approval_required"; sessionId: string; approvalId: string; toolName: string; toolArgs: Record<string, unknown>; riskLevel: string }
     | { type: "tool.approval_result"; sessionId: string; approvalId: string; approved: boolean }
+    // ─── Voice ──────────────────────────────────────────
     | { type: "voice.speech_start"; sessionId: string }
     | { type: "voice.speech_end"; sessionId: string; transcript: string }
     | { type: "voice.tts_start"; sessionId: string }
     | { type: "voice.tts_end"; sessionId: string }
-    | { type: "notification.created"; notification: Notification };
+    // ─── Notifications / Streaming ──────────────────────
+    | { type: "notification.created"; notification: Notification }
+    | { type: "stream.start"; sessionId: string }
+    | { type: "stream.delta"; sessionId: string; text: string }
+    | { type: "stream.end"; sessionId: string }
+    // ─── CRM ────────────────────────────────────────────
+    | { type: "crm.contact.created"; userId: string; contactId: string; name: string }
+    | { type: "crm.contact.updated"; userId: string; contactId: string; changes: Record<string, unknown> }
+    | { type: "crm.appointment.created"; userId: string; appointmentId: string; title: string; startAt: string }
+    | { type: "crm.appointment.updated"; userId: string; appointmentId: string; changes: Record<string, unknown> }
+    | { type: "crm.invoice.created"; userId: string; invoiceId: string; invoiceNumber: string; total: number }
+    | { type: "crm.invoice.updated"; userId: string; invoiceId: string; status: string }
+    | { type: "crm.deal.created"; userId: string; dealId: string; title: string; value: number }
+    | { type: "crm.deal.updated"; userId: string; dealId: string; stage: string }
+    // ─── Cognition ──────────────────────────────────────
+    | { type: "cognition.reflection.completed"; sessionId: string; userId: string; insightCount: number }
+    | { type: "cognition.evaluation.completed"; sessionId: string; userId: string; score: number; taskType: string }
+    | { type: "cognition.entities.extracted"; userId: string; entityCount: number; relationshipCount: number }
+    // ─── Scheduler ──────────────────────────────────────
+    | { type: "scheduler.task.due"; taskId: string; taskName: string; userId: string }
+    | { type: "scheduler.task.completed"; taskId: string; userId: string }
+    | { type: "scheduler.task.failed"; taskId: string; userId: string; error: string }
+    | { type: "scheduler.reminder.due"; userId: string; message: string }
+    // ─── Proactive ──────────────────────────────────────
+    | { type: "proactive.suggestions"; userId: string; suggestions: unknown[] }
+    | { type: "proactive.appointment_reminder"; userId: string; appointmentId: string; title: string }
+    | { type: "proactive.invoice_overdue"; userId: string; invoiceId: string; invoiceNumber: string }
+    // ─── Canvas ─────────────────────────────────────────
+    | { type: "canvas.updated"; sessionId: string; canvasId: string; version: number }
+    // ─── Memory ─────────────────────────────────────────
+    | { type: "memory.stored"; userId: string; key: string; category: string }
+    // ─── Plugin lifecycle ───────────────────────────────
+    | { type: "plugin.registered"; pluginName: string; toolCount: number }
+    | { type: "plugin.error"; pluginName: string; toolName: string; error: string };
 
 // ─── Cognition Types ────────────────────────────────────
 

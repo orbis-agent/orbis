@@ -23,6 +23,7 @@
 
 import type { OrbisPlugin, ToolDefinition, ToolResult, ToolContext, CanvasDocument, CanvasOperation } from "@orbis/shared";
 import { generateId } from "@orbis/shared";
+import { eventBus } from "../events/event-bus.js";
 
 // In-memory canvas store: sessionId → canvasId → document
 const canvases = new Map<string, Map<string, CanvasDocument>>();
@@ -40,6 +41,7 @@ function notifyListeners(sessionId: string, canvasId: string, op: CanvasOperatio
     for (const listener of listeners) {
         try { listener(sessionId, canvasId, op, doc); } catch { /* noop */ }
     }
+    eventBus.emit({ type: "canvas.updated", sessionId, canvasId, version: doc.version });
 }
 
 function getSessionCanvases(sessionId: string): Map<string, CanvasDocument> {

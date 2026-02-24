@@ -1,4 +1,3 @@
-/** Configuration collected from the interactive wizard */
 export interface OrbisConfig {
     projectName: string;
     deployment: "local" | "vps";
@@ -13,4 +12,15 @@ export interface OrbisConfig {
     adminPassword: string;
     jwtSecret: string;
     domain?: string;
+    // Channel tokens (collected during wizard)
+    discordToken?: string;
+    discordClientId?: string;
+    slackBotToken?: string;
+    slackAppToken?: string;
+    telegramToken?: string;
+    // Agent personalization
+    agentName: string;
+    agentTone: string;
+    agentLang: string;
+    customInstructions?: string;
 }

@@ -10,6 +10,7 @@ import { Router } from "express";
 import type { DatabaseClient } from "../db/client.js";
 import type { AuthenticatedRequest } from "../auth/auth.js";
 import { generateId } from "@orbis/shared";
+import { eventBus } from "../events/event-bus.js";
 
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 
@@ -132,7 +133,9 @@ export function createCrmRouter(db: DatabaseClient): Router {
                 [id, req.userId!, name, email || null, phone || null, company || null, tagArray, status || "active", source || "manual", notes || null],
             );
 
-            res.status(201).json({ id, name, email, phone, company, tags: tagArray, status: status || "active" });
+            const contact = { id, name, email, phone, company, tags: tagArray, status: status || "active" };
+            eventBus.emit({ type: "crm.contact.created", userId: req.userId!, contactId: id, name });
+            res.status(201).json(contact);
         } catch (err) {
             res.status(500).json(safeError(err));
         }
@@ -173,6 +176,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
                 return;
             }
 
+            eventBus.emit({ type: "crm.contact.updated", userId: req.userId!, contactId: req.params.id as string, changes: req.body });
             res.json(result.rows[0]);
         } catch (err) {
             res.status(500).json(safeError(err));
@@ -239,6 +243,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
                 [id, req.userId!, contact_id || null, title, description || null, startAt, endAt, location || null],
             );
 
+            eventBus.emit({ type: "crm.appointment.created", userId: req.userId!, appointmentId: id, title, startAt: startAt.toISOString() });
             res.status(201).json({ id, title, start_at: startAt, end_at: endAt, contact_id, status: "scheduled" });
         } catch (err) {
             res.status(500).json(safeError(err));
@@ -276,6 +281,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
                 return;
             }
 
+            eventBus.emit({ type: "crm.appointment.updated", userId: req.userId!, appointmentId: req.params.id as string, changes: req.body });
             res.json(result.rows[0]);
         } catch (err) {
             res.status(500).json(safeError(err));
@@ -341,6 +347,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
                  due_date ? new Date(due_date) : null, notes || null],
             );
 
+            eventBus.emit({ type: "crm.invoice.created", userId: req.userId!, invoiceId: id, invoiceNumber, total });
             res.status(201).json({ id, invoiceNumber, items: processedItems, subtotal, taxAmount, total, currency: currency || "USD", status: "draft" });
         } catch (err) {
             res.status(500).json(safeError(err));
@@ -377,6 +384,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
                 return;
             }
 
+            eventBus.emit({ type: "crm.invoice.updated", userId: req.userId!, invoiceId: req.params.id as string, status: (req.body.status as string) || "" });
             res.json(result.rows[0]);
         } catch (err) {
             res.status(500).json(safeError(err));
@@ -423,6 +431,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
                  expected_close ? new Date(expected_close) : null, notes || null],
             );
 
+            eventBus.emit({ type: "crm.deal.created", userId: req.userId!, dealId: id, title, value: value || 0 });
             res.status(201).json({ id, title, value: value || 0, stage: stage || "lead" });
         } catch (err) {
             res.status(500).json(safeError(err));
@@ -459,6 +468,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
                 return;
             }
 
+            eventBus.emit({ type: "crm.deal.updated", userId: req.userId!, dealId: req.params.id as string, stage: (req.body.stage as string) || "" });
             res.json(result.rows[0]);
         } catch (err) {
             res.status(500).json(safeError(err));

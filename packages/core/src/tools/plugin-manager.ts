@@ -8,6 +8,7 @@
 
 import type { OrbisPlugin, ToolDefinition, ToolResult, ToolContext } from "@orbis/shared";
 import { ToolError } from "@orbis/shared";
+import { eventBus } from "../events/event-bus.js";
 
 export class PluginManager {
     private plugins = new Map<string, OrbisPlugin>();
@@ -29,6 +30,7 @@ export class PluginManager {
             this.toolToPlugin.set(tool.name, plugin.name);
         }
 
+        eventBus.emit({ type: "plugin.registered", pluginName: plugin.name, toolCount: plugin.tools.length });
         console.log(`[PLUGINS] Registered "${plugin.name}" (${plugin.tools.length} tools)`);
     }
 
@@ -64,6 +66,7 @@ export class PluginManager {
             console.log(`[PLUGINS] ${toolName} completed in ${Date.now() - startTime}ms`);
             return result;
         } catch (err) {
+            eventBus.emit({ type: "plugin.error", pluginName: pluginName, toolName, error: (err as Error).message });
             console.error(`[PLUGINS] ${toolName} failed:`, (err as Error).message);
             return {
                 success: false,

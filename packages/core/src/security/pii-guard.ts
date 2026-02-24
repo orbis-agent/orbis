@@ -100,11 +100,16 @@ export function containsPii(text: string): { found: boolean; types: string[] } {
     return { found: types.length > 0, types };
 }
 
-/** Redact PII from text */
-export function redactPii(text: string): string {
+/** Patterns the agent needs to function (email, phone) — only redacted for storage export */
+const AGENT_FUNCTIONAL_PATTERNS = new Set(["EMAIL_INLINE", "PHONE_US", "PHONE_INTL"]);
+
+/** Redact PII from text. Mode "full" redacts everything; "storage" keeps agent-functional data (emails, phones) */
+export function redactPii(text: string, mode: "full" | "storage" = "full"): string {
     if (!PII_ENABLED || !text) return text;
     let result = text;
     for (const pattern of PII_PATTERNS) {
+        // In "storage" mode, skip patterns the agent needs (emails, phones)
+        if (mode === "storage" && AGENT_FUNCTIONAL_PATTERNS.has(pattern.name)) continue;
         result = result.replace(pattern.regex, (match) => {
             if (pattern.validate && !pattern.validate(match)) return match;
             return pattern.replacement;
