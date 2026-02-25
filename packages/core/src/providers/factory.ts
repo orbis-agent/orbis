@@ -42,6 +42,10 @@ export function createProvider(name: ProviderName, config?: Record<string, unkno
     return factory(config);
 }
 
+// Re-export rotator for convenience
+export { ProviderRotator, createProviderRotator } from "./provider-rotator.js";
+export type { ProviderRotatorConfig } from "./provider-rotator.js";
+
 // ─── Built-in Providers ─────────────────────────────────
 
 // Anthropic (Claude)

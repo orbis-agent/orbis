@@ -47,6 +47,7 @@ const OPTIONAL_FEATURES: OptionalFeature[] = [
     { name: "metacognition", envVar: "COGNITION_METACOGNITION", label: "Meta-cognition" },
     { name: "proactive", envVar: "COGNITION_PROACTIVE", label: "Proactive engine" },
     { name: "autoSkills", envVar: "COGNITION_AUTO_SKILLS", label: "Auto-skill generation" },
+    { name: "providerRotation", envVar: "LLM_FALLBACK_PROVIDERS", label: "Provider rotation (fallback chain)" },
     { name: "genome", envVar: "GENOME_ENABLED", label: "Prompt genome (auto-evolving)" },
     { name: "proofs", envVar: "EXECUTION_PROOFS_ENABLED", label: "Execution proofs (audit chain)" },
     { name: "sentinel", envVar: "SENTINEL_ENABLED", label: "Context sentinel (24/7 awareness)" },
@@ -120,6 +121,31 @@ export function validateEnv(): void {
                     severity: "error",
                     message: `Required for provider "${provider}" but not set`,
                 });
+            }
+        }
+    }
+
+    // ── 2b. Fallback providers ────────────────────────────
+
+    const fallbacksRaw = env.LLM_FALLBACK_PROVIDERS;
+    if (fallbacksRaw) {
+        const fallbacks = fallbacksRaw.split(",").map(s => s.trim()).filter(Boolean);
+        for (const fb of fallbacks) {
+            if (!VALID_PROVIDERS.includes(fb as LLMProvider)) {
+                issues.push({
+                    variable: "LLM_FALLBACK_PROVIDERS",
+                    severity: "warn",
+                    message: `Invalid fallback provider "${fb}". Valid: ${VALID_PROVIDERS.join(", ")}`,
+                });
+            } else if (fb !== "ollama") {
+                const key = PROVIDER_KEY_MAP[fb as Exclude<LLMProvider, "ollama">];
+                if (!env[key]) {
+                    issues.push({
+                        variable: key,
+                        severity: "warn",
+                        message: `Fallback provider "${fb}" configured but ${key} not set — will be skipped`,
+                    });
+                }
             }
         }
     }

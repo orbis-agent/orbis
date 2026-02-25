@@ -21,7 +21,7 @@ import { OrbisAgent } from "./agent/agent.js";
 import { PluginManager } from "./tools/plugin-manager.js";
 import { MemoryManager } from "./memory/memory-manager.js";
 import { Scheduler } from "./scheduler/scheduler.js";
-import { createProvider } from "./providers/factory.js";
+import { createProvider, createProviderRotator } from "./providers/factory.js";
 import { AuthService, requireAuth, verifyAccessToken } from "./auth/auth.js";
 import type { AuthenticatedRequest } from "./auth/auth.js";
 import { db } from "./db/client.js";
@@ -253,10 +253,11 @@ export async function createServer() {
     app.use(express.json({ limit: "5mb" }));
     app.use(requestLogger);
 
-    // Initialize components
-    const provider = createProvider(
-        (process.env.LLM_PROVIDER as ProviderName) || "anthropic",
-    );
+    // Initialize components — use rotator if fallback providers configured
+    const hasFallbacks = !!process.env.LLM_FALLBACK_PROVIDERS;
+    const provider = hasFallbacks
+        ? createProviderRotator()
+        : createProvider((process.env.LLM_PROVIDER as ProviderName) || "anthropic");
     const memory = new MemoryManager(db);
     const plugins = new PluginManager();
     const scheduler = new Scheduler(db);
@@ -838,7 +839,7 @@ export async function createServer() {
         const status = dbOk ? "ok" : "degraded";
         const code = dbOk ? 200 : 503;
 
-        res.status(code).json({
+        const healthPayload: Record<string, unknown> = {
             status,
             version: "0.2.0",
             provider: provider.name,
@@ -847,7 +848,14 @@ export async function createServer() {
             scheduler: "active",
             database: dbOk ? "connected" : "disconnected",
             uptime: Math.floor(process.uptime()),
-        });
+        };
+
+        // Include provider health when using rotator
+        if ("getHealthStatus" in provider) {
+            healthPayload.providerHealth = (provider as any).getHealthStatus();
+        }
+
+        res.status(code).json(healthPayload);
     };
     app.get("/health", healthHandler);
     app.get("/api/health", healthHandler);
@@ -1221,6 +1229,56 @@ export async function createServer() {
                 ],
                 features: ["Mensajes de texto", "Mensajes de voz", "Sesiones por chat"],
             },
+            {
+                id: "imessage",
+                name: "iMessage",
+                package: "@orbis/imessage",
+                startCmd: "npm run imessage",
+                configured: true, // macOS only — polls chat.db, sends via AppleScript
+                envVars: [],
+                setupSteps: [
+                    "Solo funciona en macOS",
+                    "Otorga Full Disk Access a tu terminal en System Settings > Privacy",
+                    "Ejecuta: npm run imessage",
+                ],
+                features: ["Lectura de iMessages (SQLite)", "Envio via AppleScript", "Sesiones por contacto"],
+            },
+            {
+                id: "signal",
+                name: "Signal",
+                package: "@orbis/signal",
+                startCmd: "npm run signal",
+                configured: hasToken("signal", "SIGNAL_PHONE_NUMBER"),
+                envVars: [
+                    { key: "SIGNAL_CLI_URL", set: !!process.env.SIGNAL_CLI_URL, required: true },
+                    { key: "SIGNAL_PHONE_NUMBER", set: hasToken("signal", "SIGNAL_PHONE_NUMBER"), required: true },
+                ],
+                setupSteps: [
+                    "Inicia el contenedor: docker run -p 8080:8080 bbernhard/signal-cli-rest-api",
+                    "Vincula tu numero via QR",
+                    "Configura SIGNAL_CLI_URL y SIGNAL_PHONE_NUMBER",
+                    "Ejecuta: npm run signal",
+                ],
+                features: ["Mensajes cifrados E2E", "Sesiones por contacto", "Auto-polling"],
+            },
+            {
+                id: "teams",
+                name: "Microsoft Teams",
+                package: "@orbis/teams",
+                startCmd: "npm run teams",
+                configured: hasToken("teams", "TEAMS_APP_ID"),
+                envVars: [
+                    { key: "TEAMS_APP_ID", set: hasToken("teams", "TEAMS_APP_ID"), required: true },
+                    { key: "TEAMS_APP_PASSWORD", set: hasToken("teams", "TEAMS_APP_PASSWORD"), required: true },
+                ],
+                setupSteps: [
+                    "Registra una app en Azure AD",
+                    "Crea un Bot Framework registration",
+                    "Configura TEAMS_APP_ID y TEAMS_APP_PASSWORD",
+                    "Ejecuta: npm run teams",
+                ],
+                features: ["Mensajes directos", "Menciones en canales", "Typing indicator", "Enterprise SSO"],
+            },
         ];
 
         res.json(integrations);
@@ -1249,7 +1307,7 @@ export async function createServer() {
     app.put("/api/integrations/config/:integrationId", requireAuth, async (req: AuthenticatedRequest, res) => {
         try {
             const integrationId = req.params.integrationId as string;
-            const allowedIds = ["whatsapp", "discord", "slack", "telegram"];
+            const allowedIds = ["whatsapp", "discord", "slack", "telegram", "imessage", "signal", "teams"];
             if (!allowedIds.includes(integrationId)) {
                 res.status(400).json({ error: "Invalid integration ID" });
                 return;

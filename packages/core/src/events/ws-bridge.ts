@@ -55,6 +55,11 @@ const WS_BRIDGED_EVENTS = new Set<string>([
     "genome.model_drift",
     "genome.experiment_significant",
     "genome.splice_created",
+    // New: Provider Rotation
+    "provider.switch",
+    "provider.circuit_open",
+    "provider.circuit_close",
+    "provider.exhausted",
 ]);
 
 /**

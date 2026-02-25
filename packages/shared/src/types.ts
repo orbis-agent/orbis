@@ -163,7 +163,7 @@ export interface Session {
     metadata?: Record<string, unknown>;
 }
 
-export type SessionChannel = "web" | "voice" | "telegram" | "discord" | "whatsapp" | "slack" | "api";
+export type SessionChannel = "web" | "voice" | "telegram" | "discord" | "whatsapp" | "slack" | "imessage" | "signal" | "teams" | "api";
 
 export interface SessionMessage {
     role: "user" | "assistant" | "tool" | "system";
@@ -301,6 +301,12 @@ export type OrbisEvent =
     | { type: "genome.model_drift"; userId: string; previousModel: string; currentModel: string }
     | { type: "genome.experiment_significant"; userId: string; experimentId: number; gene: string; winner: string; pValue: number }
     | { type: "genome.splice_created"; userId: string; gene: string; variant: string; parents: [string, string] }
+    // ─── Provider Rotation ────────────────────────────────
+    | { type: "provider.switch"; fromProvider: string; toProvider: string; reason: string }
+    | { type: "provider.circuit_open"; provider: string; failures: number; cooldownMs: number }
+    | { type: "provider.circuit_close"; provider: string }
+    | { type: "provider.retry"; provider: string; attempt: number; error: string }
+    | { type: "provider.exhausted"; providers: string[]; lastError: string }
     // ─── Plugin lifecycle ───────────────────────────────
     | { type: "plugin.registered"; pluginName: string; toolCount: number }
     | { type: "plugin.error"; pluginName: string; toolName: string; error: string };

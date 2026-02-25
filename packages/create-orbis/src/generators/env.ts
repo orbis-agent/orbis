@@ -129,6 +129,33 @@ export function generateEnv(config: OrbisConfig): string {
         lines.push(`TELEGRAM_BOT_TOKEN=${config.telegramToken || "your-bot-token"}`);
     }
 
+    // iMessage
+    if (config.channels.includes("imessage")) {
+        lines.push("");
+        lines.push("# ─── iMessage (macOS only) ─────────────────────────────");
+        lines.push("# No API key needed. Polls ~/Library/Messages/chat.db");
+        lines.push("# Requires Full Disk Access for terminal");
+        lines.push("# IMESSAGE_POLL_MS=2000");
+    }
+
+    // Signal
+    if (config.channels.includes("signal")) {
+        lines.push("");
+        lines.push("# ─── Signal ────────────────────────────────────────────");
+        lines.push("# docker run -p 8080:8080 bbernhard/signal-cli-rest-api");
+        lines.push("SIGNAL_CLI_URL=http://localhost:8080");
+        lines.push("SIGNAL_PHONE_NUMBER=+1234567890");
+    }
+
+    // Teams
+    if (config.channels.includes("teams")) {
+        lines.push("");
+        lines.push("# ─── Microsoft Teams ───────────────────────────────────");
+        lines.push("TEAMS_APP_ID=your-azure-app-id");
+        lines.push("TEAMS_APP_PASSWORD=your-azure-app-password");
+        lines.push("# TEAMS_PORT=3005");
+    }
+
     // Plugins
     if (config.plugins.includes("email")) {
         lines.push("");
@@ -163,6 +190,13 @@ export function generateEnv(config: OrbisConfig): string {
     if (config.cognition.includes("planning")) lines.push("COGNITION_PLANNING=true");
     if (config.cognition.includes("metacognition")) lines.push("COGNITION_METACOGNITION=true");
     if (config.cognition.includes("proactive")) lines.push("COGNITION_PROACTIVE=true");
+
+    // Provider Rotation
+    lines.push("");
+    lines.push("# ─── Provider Rotation (resilient fallback chain) ──────");
+    lines.push("# LLM_FALLBACK_PROVIDERS=groq,ollama");
+    lines.push("# LLM_RETRY_MAX=2");
+    lines.push("# LLM_CIRCUIT_BREAKER_THRESHOLD=5");
 
     // Genome
     lines.push("");
