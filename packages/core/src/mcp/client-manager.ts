@@ -146,22 +146,22 @@ export class MCPClientManager {
                 `UPDATE mcp_servers SET last_error = $1, updated_at = now() WHERE id = $2`,
                 [(err as Error).message, config.id],
             ).catch(() => {});
-            throw new Error(`MCP connection failed: ${(err as Error).message}`);
+            throw new Error(`MCP connection failed: ${(err as Error).message}`, { cause: err });
         }
 
         // Discover tools
-        let mcpTools: any[] = [];
+        let mcpTools: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }> = [];
         try {
             const result = await client.listTools();
-            mcpTools = result.tools || [];
+            mcpTools = (result.tools || []) as typeof mcpTools;
         } catch (err) {
             await client.close().catch(() => {});
-            throw new Error(`MCP listTools failed: ${(err as Error).message}`);
+            throw new Error(`MCP listTools failed: ${(err as Error).message}`, { cause: err });
         }
 
         // Convert MCP tools to ToolDefinition[]
         const prefix = `mcp_${sanitizeName(config.name)}`;
-        const tools: ToolDefinition[] = mcpTools.map((mcpTool: any) => ({
+        const tools: ToolDefinition[] = mcpTools.map((mcpTool) => ({
             name: `${prefix}_${mcpTool.name}`,
             description: mcpTool.description || `MCP tool: ${mcpTool.name}`,
             category: "utility" as ToolCategory,
@@ -286,7 +286,8 @@ export class MCPClientManager {
 
         const prefix = `mcp_${sanitizeName(conn.config.name)}_`;
         const pluginName = `mcp-${sanitizeName(conn.config.name)}`;
-        const manager = this;
+        const callTool = this.callTool.bind(this);
+        const disconnect = this.disconnect.bind(this);
 
         return {
             name: pluginName,
@@ -298,10 +299,10 @@ export class MCPClientManager {
                 const mcpToolName = toolName.startsWith(prefix)
                     ? toolName.substring(prefix.length)
                     : toolName;
-                return manager.callTool(serverId, mcpToolName, params);
+                return callTool(serverId, mcpToolName, params);
             },
             async cleanup() {
-                await manager.disconnect(serverId);
+                await disconnect(serverId);
             },
         };
     }
