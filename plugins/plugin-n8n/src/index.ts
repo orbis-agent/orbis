@@ -22,8 +22,8 @@ interface N8nWorkflow {
     name: string;
     active: boolean;
     nodes: N8nNode[];
-    connections: Record<string, any>;
-    settings?: Record<string, any>;
+    connections: Record<string, unknown>;
+    settings?: Record<string, unknown>;
     tags?: Array<{ id: string; name: string }>;
     createdAt?: string;
     updatedAt?: string;
@@ -35,7 +35,7 @@ interface N8nNode {
     type: string;
     typeVersion: number;
     position: [number, number];
-    parameters: Record<string, any>;
+    parameters: Record<string, unknown>;
     credentials?: Record<string, { id: string; name: string }>;
 }
 
@@ -49,7 +49,7 @@ interface N8nExecution {
     status: string;
     data?: {
         resultData?: {
-            runData?: Record<string, any>;
+            runData?: Record<string, unknown>;
         };
     };
 }
@@ -102,8 +102,8 @@ class N8nClient {
     async createWorkflow(workflow: {
         name: string;
         nodes: N8nNode[];
-        connections: Record<string, any>;
-        settings?: Record<string, any>;
+        connections: Record<string, unknown>;
+        settings?: Record<string, unknown>;
     }): Promise<N8nWorkflow> {
         return this.request("POST", "/workflows", workflow);
     }
@@ -129,7 +129,7 @@ class N8nClient {
 
     // ── Executions ───────────────────────────────────────
 
-    async executeWorkflow(id: string, data?: Record<string, any>): Promise<N8nExecution> {
+    async executeWorkflow(id: string, data?: Record<string, unknown>): Promise<N8nExecution> {
         return this.request("POST", `/workflows/${id}/run`, data || {});
     }
 
@@ -359,8 +359,8 @@ const plugin: OrbisPlugin = {
                     const workflow = await client.createWorkflow({
                         name: params.name as string,
                         nodes: params.nodes as N8nNode[],
-                        connections: params.connections as Record<string, any>,
-                        settings: params.settings as Record<string, any> | undefined,
+                        connections: params.connections as Record<string, unknown>,
+                        settings: params.settings as Record<string, unknown> | undefined,
                     });
                     return {
                         success: true,
@@ -378,8 +378,8 @@ const plugin: OrbisPlugin = {
                     const updateData: Partial<N8nWorkflow> = {};
                     if (params.name) updateData.name = params.name as string;
                     if (params.nodes) updateData.nodes = params.nodes as N8nNode[];
-                    if (params.connections) updateData.connections = params.connections as Record<string, any>;
-                    if (params.settings) updateData.settings = params.settings as Record<string, any>;
+                    if (params.connections) updateData.connections = params.connections as Record<string, unknown>;
+                    if (params.settings) updateData.settings = params.settings as Record<string, unknown>;
 
                     const workflow = await client.updateWorkflow(
                         params.workflow_id as string,
@@ -425,7 +425,7 @@ const plugin: OrbisPlugin = {
                 case "n8n_execute_workflow": {
                     const execution = await client.executeWorkflow(
                         params.workflow_id as string,
-                        params.data as Record<string, any> | undefined,
+                        params.data as Record<string, unknown> | undefined,
                     );
                     return {
                         success: true,

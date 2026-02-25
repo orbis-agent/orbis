@@ -137,10 +137,9 @@ export async function takeScreenshot(region?: Region): Promise<Buffer> {
  * Parses the SOF0 marker to get width/height.
  */
 function getJpegDimensions(buffer: Buffer): { width: number; height: number } | null {
-    let offset = 0;
     // JPEG starts with FF D8
     if (buffer[0] !== 0xFF || buffer[1] !== 0xD8) return null;
-    offset = 2;
+    let offset = 2;
 
     while (offset < buffer.length - 1) {
         if (buffer[offset] !== 0xFF) {

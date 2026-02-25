@@ -37,11 +37,11 @@ async function runOsascript(script: string): Promise<string> {
     } catch (err) {
         const error = err as Error & { killed?: boolean; code?: number; stderr?: string };
         if (error.killed) {
-            throw new Error("AppleScript execution timed out (15s limit).");
+            throw new Error("AppleScript execution timed out (15s limit).", { cause: err });
         }
         // AppleScript errors come through stderr
         const msg = error.stderr || error.message;
-        throw new Error(`AppleScript error: ${sanitizeOutput(msg)}`);
+        throw new Error(`AppleScript error: ${sanitizeOutput(msg)}`, { cause: err });
     }
 }
 

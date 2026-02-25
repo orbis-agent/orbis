@@ -50,9 +50,9 @@ async function runCliclick(args: string[]): Promise<string> {
     } catch (err) {
         const error = err as Error & { killed?: boolean; stderr?: string };
         if (error.killed) {
-            throw new Error("cliclick execution timed out (10s limit).");
+            throw new Error("cliclick execution timed out (10s limit).", { cause: err });
         }
-        throw new Error(`cliclick error: ${error.stderr || error.message}`);
+        throw new Error(`cliclick error: ${error.stderr || error.message}`, { cause: err });
     }
 }
 

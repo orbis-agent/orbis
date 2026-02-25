@@ -74,7 +74,7 @@ async function getOrCreateSession(contextId: string, userId: string): Promise<st
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ userId: `sl_${userId}`, channel: "slack" }),
     });
-    const data: any = await res.json();
+    const data = (await res.json()) as { id: string };
     sessions.set(contextId, data.id);
     return data.id;
 }
@@ -85,7 +85,7 @@ async function sendToAgent(sessionId: string, userId: string, content: string): 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ userId: `sl_${userId}`, content }),
     });
-    const data: any = await res.json();
+    const data = (await res.json()) as { response?: string };
     return data.response || "No response";
 }
 
@@ -200,7 +200,7 @@ app.command("/orbis-tools", async ({ ack, respond }) => {
 
     try {
         const res = await fetch(`${CORE_API_URL}/api/tools`);
-        const tools = (await res.json()) as any[];
+        const tools = (await res.json()) as Array<{ name: string; description: string }>;
         const list = tools.slice(0, 30).map(t => `\`${t.name}\` — ${t.description}`).join("\n");
         await respond(`*Available tools (${tools.length}):*\n${list}`);
     } catch {
