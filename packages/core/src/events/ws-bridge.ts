@@ -40,6 +40,21 @@ const WS_BRIDGED_EVENTS = new Set<string>([
     "canvas.updated",
     // New: Cognition (for UI progress indicators)
     "cognition.evaluation.completed",
+    // New: Sentinel
+    "sentinel.health_check",
+    "sentinel.event",
+    "sentinel.pattern_updated",
+    // New: Agent Protocol (A2A)
+    "agent.task_received",
+    "agent.task_completed",
+    // New: Genome Evolution
+    "genome.allele_selected",
+    "genome.performance_recorded",
+    "genome.mutation_created",
+    "genome.immune_block",
+    "genome.model_drift",
+    "genome.experiment_significant",
+    "genome.splice_created",
 ]);
 
 /**
@@ -47,16 +62,19 @@ const WS_BRIDGED_EVENTS = new Set<string>([
  * Subscribes to all events on the bus and forwards bridged events.
  *
  * @param clients — session-to-WebSocket map from server.ts
+ * @param userClients — userId-to-WebSocket map for user-scoped events
  * @returns unsubscribe function for shutdown
  */
 export function initWsBridge(
     clients: Map<string, Set<WebSocket>>,
+    userClients: Map<string, Set<WebSocket>>,
 ): () => void {
     const unsubscribe = eventBus.onAny((event) => {
         if (!WS_BRIDGED_EVENTS.has(event.type)) return;
 
         const sessionId = (event as any).sessionId as string | undefined;
-        const userId = (event as any).userId as string | undefined;
+        const userId = (event as any).userId
+            || (event as any).notification?.userId as string | undefined;
 
         const payload = JSON.stringify(event);
 
@@ -68,11 +86,11 @@ export function initWsBridge(
                 if (ws.readyState === 1 /* OPEN */) ws.send(payload);
             }
         } else if (userId) {
-            // User-scoped: broadcast to all connected clients
-            for (const [, sockets] of clients) {
-                for (const ws of sockets) {
-                    if (ws.readyState === 1 /* OPEN */) ws.send(payload);
-                }
+            // User-scoped: send only to that user's connected sockets
+            const sockets = userClients.get(userId);
+            if (!sockets) return;
+            for (const ws of sockets) {
+                if (ws.readyState === 1 /* OPEN */) ws.send(payload);
             }
         }
     });

@@ -9,6 +9,7 @@ import { readFileSync, existsSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { listSkills } from "../skills/loader.js";
+import type { PromptGenome, ActiveAlleles, GenomeSelectionContext } from "../genome/prompt-genome.js";
 
 // ─── Types ─────────────────────────────────────────────
 
@@ -22,7 +23,10 @@ export interface PromptContext {
     knowledgeBaseContext?: string;
     planContext?: string;
     workspaceContext?: string;
+    learnedBehaviors?: string;
     visionEnabled?: boolean;
+    /** Genome selection context — model + task type for contextual allele selection */
+    genomeContext?: GenomeSelectionContext;
 }
 
 export interface UserPromptPreferences {
@@ -40,35 +44,41 @@ const DEFAULT_MODULES_DIR = join(__dirname, "modules");
 export class PromptComposer {
     private modulesDir: string;
     private moduleCache = new Map<string, string>();
+    private genome?: PromptGenome;
 
-    constructor(modulesDir?: string) {
+    constructor(modulesDir?: string, genome?: PromptGenome) {
         this.modulesDir = modulesDir || DEFAULT_MODULES_DIR;
+        this.genome = genome;
     }
 
-    /** Build the full system prompt from modules + dynamic context */
-    build(context: PromptContext): string {
+    /** Build the full system prompt from modules + dynamic context.
+     *  Returns [prompt, activeAlleles] — activeAlleles tracks which genome variants were used. */
+    async build(context: PromptContext): Promise<[string, ActiveAlleles]> {
         const sections: string[] = [];
+        const activeAlleles: ActiveAlleles = new Map();
 
-        // 1. Identity (static)
-        const identity = this.loadModule("identity");
+        const genomeCtx = context.genomeContext;
+
+        // 1. Identity (static or genome-evolved)
+        const identity = await this.loadModuleWithGenome("identity", activeAlleles, genomeCtx);
         if (context.userPreferences?.agentName) {
             sections.push(identity.replace("Orbis", context.userPreferences.agentName));
         } else {
             sections.push(identity);
         }
 
-        // 2. Capabilities (static)
-        sections.push(this.loadModule("capabilities"));
+        // 2. Capabilities (static or genome-evolved)
+        sections.push(await this.loadModuleWithGenome("capabilities", activeAlleles, genomeCtx));
 
-        // 3. Rules (static)
-        sections.push(this.loadModule("rules"));
+        // 3. Rules (static or genome-evolved)
+        sections.push(await this.loadModuleWithGenome("rules", activeAlleles, genomeCtx));
 
-        // 3.2. Security rules (static — prompt injection defense)
+        // 3.2. Security rules (static — prompt injection defense, never genome-mutated)
         sections.push(this.loadModule("security"));
 
         // 3.5. Reasoning (conditional — chain-of-thought)
         if (context.enableThinking) {
-            sections.push(this.loadModule("reasoning"));
+            sections.push(await this.loadModuleWithGenome("reasoning", activeAlleles, genomeCtx));
         }
 
         // 3.6. Vision awareness (conditional — camera active)
@@ -115,6 +125,11 @@ export class PromptComposer {
             sections.push(context.workspaceContext);
         }
 
+        // 7.10. Learned Behaviors (self-improvement insights)
+        if (context.learnedBehaviors?.trim()) {
+            sections.push(context.learnedBehaviors);
+        }
+
         // 8. Date and time context
         const now = new Date();
         const hour = now.getHours();
@@ -122,7 +137,34 @@ export class PromptComposer {
         const timeStr = now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
         sections.push(`Current date and time: ${now.toISOString().split("T")[0]} ${timeStr} (${timeOfDay}). If this is the first message in the conversation, greet accordingly.`);
 
-        return sections.filter(s => s.trim()).join("\n\n");
+        return [sections.filter(s => s.trim()).join("\n\n"), activeAlleles] as [string, ActiveAlleles];
+    }
+
+    /**
+     * Load a module with genome support: genome first, file fallback.
+     * Tracks which allele was selected in activeAlleles.
+     */
+    private async loadModuleWithGenome(name: string, activeAlleles: ActiveAlleles, context?: GenomeSelectionContext): Promise<string> {
+        if (this.genome?.isEnabled()) {
+            try {
+                const allele = await this.genome.selectAllele(name, context);
+                if (allele) {
+                    activeAlleles.set(name, allele.variant);
+                    return allele.content;
+                }
+            } catch { /* fall through to file */ }
+
+            // Register the default allele from file (seeds the genome)
+            const fileContent = this.loadModule(name);
+            if (fileContent) {
+                this.genome.registerDefault(name, fileContent).catch(() => {});
+            }
+            activeAlleles.set(name, "default");
+            return fileContent;
+        }
+
+        activeAlleles.set(name, "default");
+        return this.loadModule(name);
     }
 
     /** Load a markdown module from disk (cached) */
@@ -154,21 +196,26 @@ export class PromptComposer {
         return `## Available Tools\nYou have ${toolNames.length} tools available: ${toolNames.join(", ")}.\nUse tools proactively to help the user. Execute tasks rather than just explaining how.`;
     }
 
-    /** Build skills list + loaded skill instructions */
+    /** Build skills list + loaded skill instructions.
+     *  Skills are the agent's core power — emphasize them heavily. */
     private buildSkillsSection(skillInstructions: string): string {
         const skills = listSkills();
         const parts: string[] = [];
 
         if (skills.length > 0) {
             parts.push(
-                `## Available Skills\nYou can load detailed instructions for these skills using the load_skill tool:\n` +
+                `## Skill Library (Your Core Power)\n` +
+                `Skills are your superpowers — detailed playbooks for complex tasks. ALWAYS check if a skill exists before attempting a complex task manually.\n` +
+                `Use \`load_skill\` to activate them. You can load MULTIPLE skills simultaneously for compound tasks.\n` +
+                `If no skill exists for a workflow you'll repeat, use \`create_skill\` to build one.\n\n` +
+                `Available skills:\n` +
                 skills.map(s => `- **${s.slug}**: ${s.description}`).join("\n"),
             );
         }
 
         if (skillInstructions) {
             parts.push(
-                `## Active Skill Instructions\nFollow these instructions carefully:\n${skillInstructions}`,
+                `## Active Skill Instructions\nYou have skill(s) loaded. Follow ALL active skill instructions carefully — they are your detailed playbook for the current task.\n\n${skillInstructions}`,
             );
         }
 

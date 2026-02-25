@@ -1,6 +1,7 @@
 import React, { useState, useEffect, Suspense, lazy } from "react";
 import { ChatLayout } from "../components/chat/ChatLayout.js";
 import { ToolApproval } from "../components/chat/ToolApproval.js";
+import { NotificationToast } from "../components/ui/NotificationToast.js";
 import { useVoice, type VoicePrefs } from "../hooks/useVoice.js";
 import { useAgent } from "../hooks/useAgent.js";
 import { useVision, type VisionPrefs } from "../hooks/useVision.js";
@@ -14,6 +15,7 @@ const InvoicesPage = lazy(() => import("../pages/InvoicesPage.js").then(m => ({ 
 const DealsPage = lazy(() => import("../pages/DealsPage.js").then(m => ({ default: m.DealsPage })));
 const SettingsPage = lazy(() => import("../pages/SettingsPage.js").then(m => ({ default: m.SettingsPage })));
 const HelpPage = lazy(() => import("../pages/HelpPage.js").then(m => ({ default: m.HelpPage })));
+const GenomePage = lazy(() => import("../pages/GenomePage.js").then(m => ({ default: m.GenomePage })));
 
 export function App() {
     const [view, setView] = useState<View>("agent");
@@ -39,6 +41,12 @@ export function App() {
             display: "flex",
             background: "#010409",
         }}>
+            {/* Push Notifications — always visible regardless of view */}
+            <NotificationToast
+                notifications={agent.notifications}
+                onDismiss={agent.dismissNotification}
+            />
+
             {/* Sidebar */}
             <Sidebar
                 currentView={view}
@@ -67,6 +75,7 @@ export function App() {
                     {view === "calendar" && <CalendarPage />}
                     {view === "invoices" && <InvoicesPage />}
                     {view === "deals" && <DealsPage />}
+                    {view === "genome" && <GenomePage />}
                     {view === "settings" && <SettingsPage />}
                     {view === "help" && <HelpPage />}
                 </Suspense>

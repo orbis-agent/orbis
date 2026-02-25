@@ -95,7 +95,7 @@ export function ConversationSidebar({
                                 padding: "10px 0",
                                 background: "none",
                                 border: "none",
-                                borderBottom: isActive ? "2px solid #58a6ff" : "2px solid transparent",
+                                borderBottom: isActive ? "2px solid #00e5cc" : "2px solid transparent",
                                 color: isActive ? "#e6edf3" : "#8b949e",
                                 fontSize: 13,
                                 fontWeight: isActive ? 500 : 400,
@@ -183,7 +183,7 @@ export function ConversationSidebar({
                                                     whiteSpace: "nowrap",
                                                     display: "block",
                                                     transition: "background 0.1s",
-                                                    borderLeft: isActive ? "2px solid #58a6ff" : "2px solid transparent",
+                                                    borderLeft: isActive ? "2px solid #00e5cc" : "2px solid transparent",
                                                 }}
                                             >
                                                 {s.title}

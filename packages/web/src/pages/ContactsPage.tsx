@@ -264,7 +264,7 @@ function statusBg(status: string): string {
 
 function statusFg(status: string): string {
     switch (status) {
-        case "active": return "#58a6ff";
+        case "active": return "#00e5cc";
         case "customer": return "#3fb950";
         case "lead": return "#d2a8ff";
         case "inactive": return "#484f58";

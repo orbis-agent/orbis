@@ -230,13 +230,13 @@ export function useVoice(
 
     // ── Public: start voice mode ────────────────────────────────────────
     const start = useCallback(() => {
-        if (!SpeechRecognitionAPI || !sessionId) return;
+        if (!SpeechRecognitionAPI) return;
 
         activeRef.current = true;
         lastSpokenIndexRef.current = messages?.length ?? -1;
         setVoiceState("listening");
         startRecognition();
-    }, [sessionId, messages?.length, startRecognition, setVoiceState]);
+    }, [messages?.length, startRecognition, setVoiceState]);
 
     // ── Public: stop voice mode ─────────────────────────────────────────
     const stop = useCallback(() => {

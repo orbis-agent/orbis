@@ -175,7 +175,7 @@ export function Orb({ state, onClick }: OrbProps) {
         >
             <Canvas camera={{ position: [0, 0, 4], fov: 45 }}>
                 <ambientLight intensity={0.2} />
-                <pointLight position={[5, 5, 5]} intensity={0.5} color="#58a6ff" />
+                <pointLight position={[5, 5, 5]} intensity={0.5} color="#00e5cc" />
                 <pointLight position={[-5, -3, 3]} intensity={0.3} color="#7c3aed" />
                 <OrbMesh state={state} />
             </Canvas>

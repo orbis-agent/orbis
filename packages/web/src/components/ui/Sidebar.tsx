@@ -6,7 +6,7 @@
 
 import React from "react";
 
-export type View = "agent" | "dashboard" | "contacts" | "calendar" | "invoices" | "deals" | "settings" | "help";
+export type View = "agent" | "dashboard" | "contacts" | "calendar" | "invoices" | "deals" | "genome" | "settings" | "help";
 
 interface SidebarProps {
     currentView: View;
@@ -22,6 +22,7 @@ const NAV_ITEMS: { view: View; label: string; icon: string }[] = [
     { view: "calendar", label: "Calendar", icon: "\u2637" },    // ☷
     { view: "invoices", label: "Invoices", icon: "\u2263" },    // ≣
     { view: "deals", label: "Deals", icon: "\u2605" },          // ★
+    { view: "genome", label: "Genome", icon: "\u2622" },        // ☢ (DNA-like)
     { view: "settings", label: "Ajustes", icon: "\u2699" },    // ⚙
     { view: "help", label: "Help", icon: "?" },
 ];
@@ -40,24 +41,35 @@ export function Sidebar({ currentView, onNavigate, userName, onLogout }: Sidebar
         }}>
             {/* Logo */}
             <div style={{
-                padding: "0 20px 20px",
+                padding: "8px 20px 20px",
                 borderBottom: "1px solid #21262d",
                 marginBottom: 8,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 8,
             }}>
-                <div style={{
-                    fontSize: 20,
-                    fontWeight: 700,
-                    color: "#e6edf3",
-                    letterSpacing: 1,
-                }}>
-                    Orbis
-                </div>
-                <div style={{
-                    fontSize: 11,
-                    color: "#484f58",
-                    marginTop: 2,
-                }}>
-                    CRM Agent
+                <img
+                    src="/logo.jpg"
+                    alt="Orbis"
+                    style={{ width: 80, height: 80, borderRadius: 16 }}
+                />
+                <div style={{ textAlign: "center" }}>
+                    <div style={{
+                        fontSize: 20,
+                        fontWeight: 700,
+                        color: "#e6edf3",
+                        letterSpacing: 2,
+                    }}>
+                        Orbis
+                    </div>
+                    <div style={{
+                        fontSize: 10,
+                        color: "#484f58",
+                        marginTop: 2,
+                    }}>
+                        AI Agent
+                    </div>
                 </div>
             </div>
 
@@ -74,9 +86,9 @@ export function Sidebar({ currentView, onNavigate, userName, onLogout }: Sidebar
                             width: "100%",
                             padding: "10px 20px",
                             background: currentView === item.view ? "#161b22" : "transparent",
-                            color: currentView === item.view ? "#58a6ff" : "#8b949e",
+                            color: currentView === item.view ? "#00e5cc" : "#8b949e",
                             border: "none",
-                            borderLeft: currentView === item.view ? "2px solid #58a6ff" : "2px solid transparent",
+                            borderLeft: currentView === item.view ? "2px solid #00e5cc" : "2px solid transparent",
                             cursor: "pointer",
                             fontSize: 14,
                             textAlign: "left",

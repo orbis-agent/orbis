@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
+import { ConnectionGate } from "../components/ConnectionGate.js";
 import { AuthProvider, useAuth } from "../auth/AuthContext.js";
 import { LoginPage } from "../pages/LoginPage.js";
 import { RegisterPage } from "../pages/RegisterPage.js";
@@ -34,8 +35,10 @@ function Router() {
 
 createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
-        <AuthProvider>
-            <Router />
-        </AuthProvider>
+        <ConnectionGate>
+            <AuthProvider>
+                <Router />
+            </AuthProvider>
+        </ConnectionGate>
     </React.StrictMode>,
 );

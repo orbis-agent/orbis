@@ -33,12 +33,19 @@ export interface MetaInsight {
 }
 
 export class MetaCognition {
+    private genomeMutator?: { mutate(insights: MetaInsight[]): Promise<unknown> };
+
     constructor(
         private provider: LLMProvider,
         private memory: MemoryManager,
         private db: DatabaseClient,
         private config: CognitionConfig,
     ) {}
+
+    /** Set the genome mutator (called after construction to avoid circular deps) */
+    setGenomeMutator(mutator: { mutate(insights: MetaInsight[]): Promise<unknown> }): void {
+        this.genomeMutator = mutator;
+    }
 
     /**
      * Run a full meta-cognition cycle for a user.
@@ -59,6 +66,13 @@ export class MetaCognition {
 
             // Store insights as high-priority memories
             await this.applyAdaptations(userId, insights);
+
+            // Trigger genome mutations from insights (fire-and-forget)
+            if (this.genomeMutator && insights.length > 0) {
+                this.genomeMutator.mutate(insights).catch(err =>
+                    console.warn("[METACOGNITION] Genome mutation failed:", (err as Error).message),
+                );
+            }
 
             return insights;
         } catch (err) {

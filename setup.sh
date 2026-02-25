@@ -336,6 +336,11 @@ DATABASE_URL=postgresql://orbis:orbis@localhost:5432/orbis
 # ─── Voice Pipeline ───────────────────────────────────
 STT_PROVIDER=whisper
 TTS_PROVIDER=kokoro
+# For cloud TTS with JARVIS-like male voice:
+# TTS_PROVIDER=elevenlabs
+# ELEVENLABS_API_KEY=your-key
+# ELEVENLABS_VOICE_ID=TxGEqnHWrfWFTfGW9XjX   # "Josh" — confident male
+# OPENAI_TTS_VOICE=onyx   # deep male (if using OpenAI TTS)
 
 # ─── Server ───────────────────────────────────────────
 PORT=3000

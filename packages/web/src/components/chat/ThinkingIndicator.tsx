@@ -26,7 +26,7 @@ export function ThinkingIndicator() {
                 width: 28,
                 height: 28,
                 borderRadius: "50%",
-                background: "linear-gradient(135deg, #58a6ff, #7c3aed)",
+                background: "linear-gradient(135deg, #00e5cc, #7c3aed)",
                 flexShrink: 0,
             }} />
             {/* Dots */}
@@ -38,7 +38,7 @@ export function ThinkingIndicator() {
                             width: 8,
                             height: 8,
                             borderRadius: "50%",
-                            background: "#58a6ff",
+                            background: "#00e5cc",
                             opacity: (frame % 3) === i ? 1 : 0.3,
                             transition: "opacity 0.2s",
                         }}

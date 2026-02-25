@@ -46,6 +46,11 @@ const OPTIONAL_FEATURES: OptionalFeature[] = [
     { name: "planning", envVar: "COGNITION_PLANNING", label: "Autonomous planning" },
     { name: "metacognition", envVar: "COGNITION_METACOGNITION", label: "Meta-cognition" },
     { name: "proactive", envVar: "COGNITION_PROACTIVE", label: "Proactive engine" },
+    { name: "autoSkills", envVar: "COGNITION_AUTO_SKILLS", label: "Auto-skill generation" },
+    { name: "genome", envVar: "GENOME_ENABLED", label: "Prompt genome (auto-evolving)" },
+    { name: "proofs", envVar: "EXECUTION_PROOFS_ENABLED", label: "Execution proofs (audit chain)" },
+    { name: "sentinel", envVar: "SENTINEL_ENABLED", label: "Context sentinel (24/7 awareness)" },
+    { name: "agentProtocol", envVar: "AGENT_API_KEY", label: "Agent protocol (A2A)" },
 ];
 
 // ─── Box-drawing helpers ─────────────────────────────────

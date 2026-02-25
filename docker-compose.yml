@@ -20,6 +20,10 @@ services:
       - ./packages/core/sql/006_skillforge.sql:/docker-entrypoint-initdb.d/006_skillforge.sql
       - ./packages/core/sql/007_workspace_learning.sql:/docker-entrypoint-initdb.d/007_workspace_learning.sql
       - ./packages/core/sql/008_security.sql:/docker-entrypoint-initdb.d/008_security.sql
+      - ./packages/core/sql/009_knowledge_base.sql:/docker-entrypoint-initdb.d/009_knowledge_base.sql
+      - ./packages/core/sql/010_guardian.sql:/docker-entrypoint-initdb.d/010_guardian.sql
+      - ./packages/core/sql/011_genome_evolution.sql:/docker-entrypoint-initdb.d/011_genome_evolution.sql
+      - ./packages/core/sql/012_genome_platform.sql:/docker-entrypoint-initdb.d/012_genome_platform.sql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U orbis"]
       interval: 5s

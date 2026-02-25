@@ -25,6 +25,7 @@ export function loadCognitionConfig(): CognitionConfig {
         enablePlanning: envBool("COGNITION_PLANNING"),
         enableMetaCognition: envBool("COGNITION_METACOGNITION"),
         enableProactive: envBool("COGNITION_PROACTIVE"),
+        enableAutoSkills: envBool("COGNITION_AUTO_SKILLS"),
         reflectionMinMessages: envInt("COGNITION_REFLECTION_MIN_MESSAGES", 8),
         evaluationThreshold: envInt("COGNITION_EVALUATION_THRESHOLD", 1),
     };

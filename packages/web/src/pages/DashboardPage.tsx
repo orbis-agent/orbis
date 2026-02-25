@@ -49,7 +49,7 @@ export function DashboardPage() {
                 gap: 16,
                 marginBottom: 32,
             }}>
-                <StatCard label="Contacts" value={String(stats.totalContacts)} color="#58a6ff" />
+                <StatCard label="Contacts" value={String(stats.totalContacts)} color="#00e5cc" />
                 <StatCard label="Upcoming Appointments" value={String(stats.upcomingAppointments)} color="#3fb950" />
                 <StatCard label="Revenue This Month" value={`$${stats.revenueThisMonth.toFixed(2)}`} color="#d2a8ff" />
                 <StatCard label="Open Invoices" value={String(openInvoices)} color="#f0883e" />
@@ -85,7 +85,7 @@ export function DashboardPage() {
                                     <div style={{ color: "#e6edf3", fontSize: 18, fontWeight: 600 }}>
                                         {data.count}
                                     </div>
-                                    <div style={{ color: "#58a6ff", fontSize: 12 }}>
+                                    <div style={{ color: "#00e5cc", fontSize: 12 }}>
                                         ${data.value.toFixed(0)}
                                     </div>
                                 </div>
@@ -170,7 +170,7 @@ function StatCard({ label, value, color }: { label: string; value: string; color
 function statusColor(status: string): string {
     switch (status) {
         case "paid": return "#3fb950";
-        case "sent": return "#58a6ff";
+        case "sent": return "#00e5cc";
         case "draft": return "#8b949e";
         case "overdue": return "#f85149";
         case "cancelled": return "#484f58";

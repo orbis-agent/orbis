@@ -37,7 +37,7 @@ export function ProtectedRoute({ children, onRedirectToLogin }: ProtectedRoutePr
                         width: 48,
                         height: 48,
                         borderRadius: "50%",
-                        background: "radial-gradient(circle, #58a6ff, #1f6feb)",
+                        background: "radial-gradient(circle, #00e5cc, #1f6feb)",
                         boxShadow: "0 0 20px rgba(88, 166, 255, 0.3)",
                         animation: "pulse 1.5s ease-in-out infinite",
                     }} />

@@ -1,16 +1,13 @@
 <p align="center">
-  <pre align="center">
-   ___  ____  ____ ___ ____
-  / _ \|  _ \| __ )_ _/ ___|
- | | | | |_) |  _ \| |\___ \
- | |_| |  _ <| |_) | | ___) |
-  \___/|_| \_\____/___|____/
-  </pre>
-  <h3 align="center">The AI agent that listens, speaks, and acts.</h3>
-  <p align="center">
-    Open-source, multi-modal AI agent platform with voice, text, and 6+ channel integrations.<br/>
-    8 cognition layers. 7+ security layers. Your data stays on your machine.
-  </p>
+  <img src="icon/Ilustración_sin_título.jpg" alt="Orbis" width="180" />
+</p>
+
+<h1 align="center">Orbis</h1>
+
+<p align="center">
+  <strong>The AI agent that listens, speaks, and acts.</strong><br/>
+  Open-source, multi-modal AI agent platform with voice, text, and 6+ channel integrations.<br/>
+  8 cognition layers. 7+ security layers. Your data stays on your machine.
 </p>
 
 <p align="center">
@@ -23,6 +20,7 @@
 </p>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/create-orbis"><img src="https://img.shields.io/npm/v/create-orbis.svg?label=create-orbis&color=00e5cc" alt="npm" /></a>
   <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
   <img src="https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen.svg" alt="Node.js 20+" />
   <img src="https://img.shields.io/badge/TypeScript-5.6-blue.svg" alt="TypeScript" />
@@ -47,7 +45,7 @@ Unlike cloud-based AI assistants, Orbis gives you full control: choose your LLM 
 
 | | Feature | Description |
 |---|---|---|
-| | **Web UI** | 3D animated orb with text and voice chat, built with React + Three.js |
+| | **Web UI** | Dashboard with chat, voice, vision, CRM, knowledge base, and built-in help |
 | | **Voice** | Full voice pipeline — STT, TTS, wake word detection, voice activity detection |
 | | **Telegram** | Bot integration via Grammy |
 | | **Discord** | Server/DM support, slash commands via discord.js |
@@ -103,6 +101,7 @@ Unlike cloud-based AI assistants, Orbis gives you full control: choose your LLM 
 | | **OrbisHub** | Community skill registry with checksum verification |
 | | **Skill Forge** | Agent learns to create new skills from usage patterns |
 | | **Wake Word** | STT-based detection with fuzzy matching ("Hey Orbis") |
+| | **Knowledge Base** | Upload documents (PDF, TXT, MD, CSV) for RAG — agent queries your docs |
 | | **Context Compaction** | Automatic conversation summarization to manage token limits |
 
 ---
@@ -111,29 +110,38 @@ Unlike cloud-based AI assistants, Orbis gives you full control: choose your LLM 
 
 **Prerequisites:** [Node.js 20+](https://nodejs.org/) and [Docker Desktop](https://www.docker.com/products/docker-desktop/)
 
+### Option A: One command (recommended)
+
 ```bash
-git clone https://github.com/orbis-agent/orbis.git
-cd orbis
-bash setup.sh
+npx create-orbis my-agent
 ```
 
-The interactive wizard guides you through 7 steps:
+The interactive wizard handles everything:
+1. **Prerequisites check** — verifies Node.js, Git, Docker
+2. **Deployment** — local machine or VPS
+3. **LLM provider** — Anthropic, OpenAI, Ollama, or Groq
+4. **Channels** — Web, Voice, WhatsApp, Discord, Slack, Telegram
+5. **Cognition** — enable thinking, reflection, knowledge graphs, planning
+6. **Database** — Docker (automatic) or external PostgreSQL
+7. **Admin account** — email + password
+8. **Agent personalization** — name, tone, language, custom instructions
 
-1. **Prerequisites check** — verifies Node.js, Docker, curl
-2. **LLM provider** — choose Anthropic, OpenAI, Ollama, or Groq
-3. **Your account** — name, email, password
-4. **Agent personalization** — name, tone (casual/formal/technical), language
-5. **Email setup** — optional Gmail/Outlook/Yahoo/iCloud/Zoho/custom SMTP
-6. **Configuration** — auto-generates JWT secrets, writes `.env`
-7. **Installation** — installs dependencies, starts database, runs migrations, builds packages, registers your account
-
-After setup completes:
-
+After setup:
 ```bash
+cd my-agent
 npm run dev
 ```
 
 Open **http://localhost:3002**, log in, and start chatting with your agent.
+
+### Option B: Clone and setup
+
+```bash
+git clone https://github.com/orbis-agent/orbis.git
+cd orbis
+bash setup.sh
+npm run dev
+```
 
 ---
 
@@ -177,7 +185,7 @@ npm run dev
 │                         User Interfaces                             │
 │                                                                     │
 │   Web UI      Voice     Telegram   Discord   WhatsApp   Slack  API  │
-│  (3D Orb)   (STT/TTS)   (Bot)     (Bot)    (Baileys)  (Bolt)      │
+│   :3002     (STT/TTS)   (Bot)     (Bot)    (Baileys)  (Bolt)      │
 │  :3002       :3001                                                  │
 └──────────────────────────────┬──────────────────────────────────────┘
                                │ HTTP / WebSocket
@@ -223,7 +231,7 @@ orbis/
 ├── packages/
 │   ├── core/           # Agent engine, API server, auth, memory, plugins
 │   ├── shared/         # Shared TypeScript types and utilities
-│   ├── web/            # React frontend (Vite + Three.js + React Three Fiber)
+│   ├── web/            # React frontend (Vite)
 │   ├── voice/          # Voice pipeline server (STT + TTS + VAD)
 │   ├── telegram/       # Telegram bot (Grammy)
 │   ├── discord/        # Discord bot (discord.js v14)
@@ -265,7 +273,7 @@ User message → Auth middleware → Agent loop:
 
 ### Web UI
 
-The default interface at `http://localhost:3002`. Features a 3D animated orb (Three.js), voice chat with push-to-talk, text chat, and a sidebar with CRM views (dashboard, contacts, calendar, invoices, deals).
+The default interface at `http://localhost:3002`. Features text chat, voice chat with push-to-talk, vision (camera input), knowledge base (document upload + RAG), and a full CRM sidebar (dashboard, contacts, calendar, invoices, deals, settings, help).
 
 ```bash
 npm run web    # Start web UI only

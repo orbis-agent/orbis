@@ -3,6 +3,7 @@ Based on this user's recent activity, suggest proactive actions.
 Recent conversations (last 24h):
 {{activity_summary}}
 {{stalled_summary}}
+{{sentinel_context}}
 
 Generate helpful, non-intrusive suggestions. Respond in JSON format (no markdown):
 {

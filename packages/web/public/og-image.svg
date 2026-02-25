@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 630" fill="none">
+  <defs>
+    <radialGradient id="bg-glow" cx="30%" cy="50%" r="65%">
+      <stop offset="0%" stop-color="#061a1a"/>
+      <stop offset="100%" stop-color="#010409"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="630" fill="url(#bg-glow)"/>
+
+  <!-- Subtle grid -->
+  <g opacity="0.03" stroke="#00e5cc" stroke-width="0.5">
+    <line x1="60" y1="0" x2="60" y2="630"/>
+    <line x1="120" y1="0" x2="120" y2="630"/>
+    <line x1="180" y1="0" x2="180" y2="630"/>
+    <line x1="240" y1="0" x2="240" y2="630"/>
+    <line x1="300" y1="0" x2="300" y2="630"/>
+    <line x1="0" y1="570" x2="1200" y2="570"/>
+    <line x1="0" y1="510" x2="1200" y2="510"/>
+    <line x1="0" y1="450" x2="1200" y2="450"/>
+    <line x1="0" y1="390" x2="1200" y2="390"/>
+    <line x1="0" y1="330" x2="1200" y2="330"/>
+  </g>
+
+  <!-- Owl glow -->
+  <circle cx="320" cy="300" r="200" fill="#00e5cc" opacity="0.06"/>
+  <circle cx="320" cy="300" r="120" fill="#00e5cc" opacity="0.04"/>
+
+  <!-- Owl silhouette -->
+  <path d="M320 160 C260 160, 200 200, 200 290 C200 380, 250 440, 320 440 C390 440, 440 380, 440 290 C440 200, 380 160, 320 160Z" fill="#0d1117"/>
+  <!-- Ears -->
+  <path d="M260 185 L245 140 L285 175Z" fill="#0d1117"/>
+  <path d="M380 185 L395 140 L355 175Z" fill="#0d1117"/>
+
+  <!-- Eyes -->
+  <circle cx="285" cy="280" r="35" fill="#0a1a1a" stroke="#00e5cc" stroke-width="2" opacity="0.8"/>
+  <circle cx="355" cy="280" r="35" fill="#0a1a1a" stroke="#00e5cc" stroke-width="2" opacity="0.8"/>
+  <!-- Iris glow -->
+  <circle cx="285" cy="280" r="18" fill="#00e5cc" opacity="0.7"/>
+  <circle cx="355" cy="280" r="18" fill="#00e5cc" opacity="0.7"/>
+  <!-- Pupils -->
+  <circle cx="290" cy="278" r="8" fill="#010409"/>
+  <circle cx="360" cy="278" r="8" fill="#010409"/>
+  <!-- Eye highlights -->
+  <circle cx="280" cy="273" r="5" fill="white" opacity="0.5"/>
+  <circle cx="350" cy="273" r="5" fill="white" opacity="0.5"/>
+
+  <!-- Beak -->
+  <path d="M315 310 L320 322 L325 310Z" fill="#00e5cc" opacity="0.5"/>
+
+  <!-- Text: Orbis -->
+  <text x="540" y="290" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+    font-size="72" font-weight="700" fill="#e6edf3" letter-spacing="3">
+    Orbis
+  </text>
+
+  <!-- Tagline -->
+  <text x="543" y="340" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+    font-size="24" fill="#8b949e" letter-spacing="1">
+    The AI agent that listens, speaks, and acts
+  </text>
+
+  <!-- Feature pills -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14">
+    <rect x="540" y="370" width="60" height="28" rx="14" fill="#00e5cc" fill-opacity="0.1" stroke="#00e5cc" stroke-opacity="0.3" stroke-width="1"/>
+    <text x="554" y="389" fill="#00e5cc">Voice</text>
+
+    <rect x="612" y="370" width="56" height="28" rx="14" fill="#00e5cc" fill-opacity="0.1" stroke="#00e5cc" stroke-opacity="0.3" stroke-width="1"/>
+    <text x="625" y="389" fill="#00e5cc">Chat</text>
+
+    <rect x="680" y="370" width="60" height="28" rx="14" fill="#00e5cc" fill-opacity="0.1" stroke="#00e5cc" stroke-opacity="0.3" stroke-width="1"/>
+    <text x="694" y="389" fill="#00e5cc">CRM</text>
+
+    <rect x="752" y="370" width="66" height="28" rx="14" fill="#00e5cc" fill-opacity="0.1" stroke="#00e5cc" stroke-opacity="0.3" stroke-width="1"/>
+    <text x="762" y="389" fill="#00e5cc">Vision</text>
+  </g>
+
+  <!-- Bottom accent -->
+  <rect x="0" y="626" width="1200" height="4" fill="#00e5cc" opacity="0.6"/>
+</svg>

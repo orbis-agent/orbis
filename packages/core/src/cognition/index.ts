@@ -16,3 +16,5 @@ export type { MetaInsight } from "./metacognition.js";
 export { ProactiveEngine } from "./proactive.js";
 export type { ProactiveSuggestion } from "./proactive.js";
 export { WorkspaceLearning } from "./workspace-learning.js";
+export { AutoSkillDetector } from "./auto-skill.js";
+export { ToolNeedDetector } from "./tool-need-detector.js";

@@ -68,7 +68,7 @@ const components: Record<string, React.FC<any>> = {
     blockquote({ children }: any) {
         return (
             <blockquote style={{
-                borderLeft: "3px solid #58a6ff",
+                borderLeft: "3px solid #00e5cc",
                 paddingLeft: 16,
                 margin: "8px 0",
                 color: "#8b949e",
@@ -89,7 +89,7 @@ const components: Record<string, React.FC<any>> = {
         return (
             <a
                 href={href}
-                style={{ color: "#58a6ff", textDecoration: "none" }}
+                style={{ color: "#00e5cc", textDecoration: "none" }}
                 target="_blank"
                 rel="noopener noreferrer"
             >

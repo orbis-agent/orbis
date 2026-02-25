@@ -44,6 +44,8 @@ export function LoginPage({ onNavigateToRegister }: LoginPageProps) {
                 } else {
                     setError("Unable to connect. Please try again.");
                 }
+            } else if (err instanceof TypeError && String(err.message).includes("fetch")) {
+                setError("Cannot reach the Orbis server. Please check that it is running.");
             } else {
                 setError("Unable to connect. Please try again.");
             }
@@ -57,7 +59,11 @@ export function LoginPage({ onNavigateToRegister }: LoginPageProps) {
             <div style={styles.card}>
                 {/* Logo / Title */}
                 <div style={styles.header}>
-                    <div style={styles.orbIcon} />
+                    <img
+                        src="/logo.jpg"
+                        alt="Orbis"
+                        style={{ width: 64, height: 64, borderRadius: 16, margin: "0 auto 16px", display: "block" }}
+                    />
                     <h1 style={styles.title}>Orbis</h1>
                     <p style={styles.subtitle}>Sign in to your account</p>
                 </div>
@@ -155,7 +161,7 @@ const styles: Record<string, React.CSSProperties> = {
         width: 48,
         height: 48,
         borderRadius: "50%",
-        background: "radial-gradient(circle, #58a6ff, #1f6feb)",
+        background: "radial-gradient(circle, #00e5cc, #1f6feb)",
         boxShadow: "0 0 20px rgba(88, 166, 255, 0.3)",
         margin: "0 auto 16px",
     },
@@ -207,8 +213,8 @@ const styles: Record<string, React.CSSProperties> = {
     },
     button: {
         padding: "12px 20px",
-        background: "#1f6feb",
-        color: "#fff",
+        background: "#00e5cc",
+        color: "#010409",
         border: "none",
         borderRadius: 8,
         fontSize: 15,
@@ -224,7 +230,7 @@ const styles: Record<string, React.CSSProperties> = {
     link: {
         background: "none",
         border: "none",
-        color: "#58a6ff",
+        color: "#00e5cc",
         cursor: "pointer",
         fontSize: 13,
         padding: 0,

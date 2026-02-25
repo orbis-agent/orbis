@@ -59,7 +59,7 @@ export function ChatInput({ onSend, isLoading, onVoiceToggle, isListening, voice
                 alignItems: "flex-end",
                 gap: 8,
                 background: "#0d1117",
-                border: `1px solid ${focused ? "#58a6ff" : "#30363d"}`,
+                border: `1px solid ${focused ? "#00e5cc" : "#30363d"}`,
                 borderRadius: 12,
                 padding: "8px 12px",
                 transition: "border-color 0.15s",
@@ -97,7 +97,7 @@ export function ChatInput({ onSend, isLoading, onVoiceToggle, isListening, voice
                                        voiceState === "processing" ? "Thinking..." :
                                        voiceState === "speaking" ? "Speaking..." : "Voice";
                     const bgColor = voiceState === "listening" ? "#f85149" :
-                                    voiceState === "speaking" ? "#58a6ff" :
+                                    voiceState === "speaking" ? "#00e5cc" :
                                     voiceState === "processing" ? "#d29922" :
                                     "#21262d";
                     return (
@@ -137,7 +137,7 @@ export function ChatInput({ onSend, isLoading, onVoiceToggle, isListening, voice
                         height: 36,
                         borderRadius: "50%",
                         border: "none",
-                        background: input.trim() && !isLoading ? "#58a6ff" : "#21262d",
+                        background: input.trim() && !isLoading ? "#00e5cc" : "#21262d",
                         color: input.trim() && !isLoading ? "#010409" : "#484f58",
                         cursor: input.trim() && !isLoading ? "pointer" : "default",
                         display: "flex",

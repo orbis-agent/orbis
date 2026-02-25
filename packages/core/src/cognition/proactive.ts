@@ -15,6 +15,7 @@ import type { LLMProvider, ChatOptions } from "../providers/factory.js";
 import type { DatabaseClient } from "../db/client.js";
 import { generateId, truncate } from "@orbis/shared";
 import { loadPromptTemplate } from "../prompts/template.js";
+import { eventBus } from "../events/event-bus.js";
 
 export interface ProactiveSuggestion {
     type: "follow_up" | "reminder" | "insight" | "recommendation";
@@ -34,7 +35,7 @@ export class ProactiveEngine {
      * Detect proactive opportunities for a user.
      * Called by the scheduler on a regular interval.
      */
-    async detectOpportunities(userId: string): Promise<ProactiveSuggestion[]> {
+    async detectOpportunities(userId: string, sentinelContext?: string): Promise<ProactiveSuggestion[]> {
         if (!this.config.enableProactive) return [];
 
         try {
@@ -45,8 +46,8 @@ export class ProactiveEngine {
             // Check for stalled tasks
             const stalledTasks = await this.detectStalledTasks(userId);
 
-            // Check for patterns via LLM
-            const suggestions = await this.analyzePatterns(userId, recentSessions, stalledTasks);
+            // Check for patterns via LLM (with optional sentinel context)
+            const suggestions = await this.analyzePatterns(userId, recentSessions, stalledTasks, sentinelContext);
             if (!suggestions || suggestions.length === 0) return [];
 
             // Store as notifications
@@ -98,6 +99,7 @@ export class ProactiveEngine {
         userId: string,
         recentActivity: string[],
         stalledTasks: string[],
+        sentinelContext?: string,
     ): Promise<ProactiveSuggestion[] | null> {
         const activitySummary = recentActivity.map((a, i) => `${i + 1}. ${a}`).join("\n");
         const stalledSummary = stalledTasks.length > 0
@@ -107,6 +109,7 @@ export class ProactiveEngine {
         const prompt = loadPromptTemplate("proactive-analysis", {
             activity_summary: activitySummary,
             stalled_summary: stalledSummary,
+            sentinel_context: sentinelContext || "",
         });
 
         const options: ChatOptions = {
@@ -134,19 +137,38 @@ export class ProactiveEngine {
         }
     }
 
-    /** Store a suggestion as a notification */
+    /** Store a suggestion as a notification and push to connected clients */
     private async storeNotification(userId: string, suggestion: ProactiveSuggestion): Promise<void> {
         const severity = suggestion.priority === "high" ? "warning"
             : suggestion.priority === "medium" ? "info"
             : "info";
 
         try {
-            await this.db.query(
+            const notifId = generateId("notif");
+            const result = await this.db.query(
                 `INSERT INTO notifications (id, user_id, category, type, title, body, severity, is_read, created_at)
                  VALUES ($1, $2, 'agent', $3, $4, $5, $6, false, NOW())
-                 ON CONFLICT DO NOTHING`,
-                [generateId("notif"), userId, suggestion.type, suggestion.title, suggestion.body, severity],
+                 ON CONFLICT DO NOTHING
+                 RETURNING created_at`,
+                [notifId, userId, suggestion.type, suggestion.title, suggestion.body, severity],
             );
+
+            if (result.rows[0]) {
+                eventBus.emit({
+                    type: "notification.created",
+                    notification: {
+                        id: notifId,
+                        userId,
+                        category: "agent" as const,
+                        type: suggestion.type,
+                        title: suggestion.title,
+                        body: suggestion.body,
+                        severity: severity as "info" | "warning",
+                        isRead: false,
+                        createdAt: result.rows[0].created_at,
+                    },
+                });
+            }
         } catch {
             // Notifications table may not exist yet — graceful fallback
         }

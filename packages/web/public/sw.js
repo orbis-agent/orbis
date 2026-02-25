@@ -49,6 +49,14 @@ self.addEventListener("fetch", (event) => {
                     caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
                 }
                 return response;
+            }).catch(() => {
+                // Network unavailable — return cached version or a clean 503
+                if (cached) return cached;
+                return new Response("Service Unavailable", {
+                    status: 503,
+                    statusText: "Service Unavailable",
+                    headers: { "Content-Type": "text/plain" },
+                });
             });
 
             // Return cached version immediately, update in background

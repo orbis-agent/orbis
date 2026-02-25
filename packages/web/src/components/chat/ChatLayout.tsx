@@ -50,6 +50,27 @@ export function ChatLayout({ agent, voice, vision, userName }: ChatLayoutProps) 
         }
     }, [agent, sessions]);
 
+    // Ensure a session exists before activating voice or vision
+    const ensureSession = useCallback(async () => {
+        if (!agent.sessionId) {
+            await agent.createNewSession();
+        }
+    }, [agent]);
+
+    const handleVoiceToggle = useCallback(async () => {
+        if (voice.state === "idle") {
+            await ensureSession();
+            voice.start();
+        } else {
+            voice.stop();
+        }
+    }, [voice, ensureSession]);
+
+    const handleVisionToggle = useCallback(async () => {
+        await ensureSession();
+        vision.toggle();
+    }, [vision, ensureSession]);
+
     // Refresh session list when messages change (to update titles/order)
     useEffect(() => {
         if (agent.messages.length > 0) {
@@ -88,11 +109,11 @@ export function ChatLayout({ agent, voice, vision, userName }: ChatLayoutProps) 
                 sidebarCollapsed={sidebarCollapsed}
                 userName={userName}
                 voiceState={voice.state}
-                onVoiceToggle={() => voice.state === "idle" ? voice.start() : voice.stop()}
+                onVoiceToggle={handleVoiceToggle}
                 isListening={voice.state !== "idle"}
                 voiceAvailable={voice.isAvailable}
                 visionActive={vision.isActive}
-                onVisionToggle={vision.toggle}
+                onVisionToggle={handleVisionToggle}
             />
         </div>
     );

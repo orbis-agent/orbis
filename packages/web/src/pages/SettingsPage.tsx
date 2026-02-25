@@ -94,11 +94,11 @@ function Slider({ label, value, min, max, step, unit, onChange }: {
         <div>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
                 <label style={LBL}>{label}</label>
-                <span style={{ color: "#58a6ff", fontSize: 12 }}>{value}{unit || ""}</span>
+                <span style={{ color: "#00e5cc", fontSize: 12 }}>{value}{unit || ""}</span>
             </div>
             <input type="range" min={min} max={max} step={step} value={value}
                 onChange={e => onChange(parseFloat(e.target.value))}
-                style={{ width: "100%", accentColor: "#58a6ff" }}
+                style={{ width: "100%", accentColor: "#00e5cc" }}
             />
         </div>
     );
@@ -220,7 +220,7 @@ function AgentSection() {
                         <button key={l.code} onClick={() => setLanguage(l.code)} style={{
                             padding: "8px 4px", background: language === l.code ? "#1f6feb" : "#21262d",
                             color: language === l.code ? "#fff" : "#8b949e",
-                            border: language === l.code ? "1px solid #58a6ff" : "1px solid transparent",
+                            border: language === l.code ? "1px solid #00e5cc" : "1px solid transparent",
                             borderRadius: 6, cursor: "pointer", fontSize: 12, textAlign: "center" as const,
                         }}>
                             <span style={{ fontSize: 16, display: "block" }}>{l.flag}</span>
@@ -241,8 +241,8 @@ function AgentSection() {
                     ].map(t => (
                         <button key={t.v} onClick={() => setTone(t.v)} style={{
                             flex: 1, padding: "10px 8px", background: tone === t.v ? "#1f6feb22" : "#0d1117",
-                            color: tone === t.v ? "#58a6ff" : "#8b949e",
-                            border: tone === t.v ? "1px solid #58a6ff" : "1px solid #30363d",
+                            color: tone === t.v ? "#00e5cc" : "#8b949e",
+                            border: tone === t.v ? "1px solid #00e5cc" : "1px solid #30363d",
                             borderRadius: 8, cursor: "pointer", textAlign: "center" as const,
                         }}>
                             <div style={{ fontSize: 14, fontWeight: 500 }}>{t.l}</div>
@@ -580,7 +580,7 @@ function EmailSection() {
 // ─── Herramientas ───────────────────────────────────────
 
 const CATEGORY_COLORS: Record<string, string> = {
-    browser: "#f0883e", search: "#58a6ff", email: "#d2a8ff", automation: "#3fb950",
+    browser: "#f0883e", search: "#00e5cc", email: "#d2a8ff", automation: "#3fb950",
     reporting: "#f778ba", files: "#79c0ff", canvas: "#d29922", utility: "#8b949e",
     scraping: "#f85149", crm: "#a371f7",
 };
@@ -635,7 +635,7 @@ function ToolsSection() {
 
             {tools.length > 8 && (
                 <button onClick={() => setExpanded(!expanded)} style={{
-                    marginTop: 12, padding: "6px 16px", background: "transparent", color: "#58a6ff",
+                    marginTop: 12, padding: "6px 16px", background: "transparent", color: "#00e5cc",
                     border: "1px solid #30363d", borderRadius: 6, cursor: "pointer", fontSize: 12, width: "100%",
                 }}>
                     {expanded ? "Mostrar menos" : `Ver todas (${tools.length})`}
@@ -868,7 +868,7 @@ function IntegrationsSection() {
                                             {intg.features.map(f => (
                                                 <span key={f} style={{
                                                     padding: "2px 10px", borderRadius: 10, fontSize: 11,
-                                                    background: "#1f6feb22", color: "#58a6ff",
+                                                    background: "#1f6feb22", color: "#00e5cc",
                                                 }}>{f}</span>
                                             ))}
                                         </div>
@@ -880,7 +880,7 @@ function IntegrationsSection() {
                                             background: "#161b2280", border: "1px solid #30363d", borderRadius: 8,
                                             padding: 16, marginBottom: 16,
                                         }}>
-                                            <div style={{ ...LBL, marginBottom: 10, color: "#58a6ff", fontSize: 11 }}>
+                                            <div style={{ ...LBL, marginBottom: 10, color: "#00e5cc", fontSize: 11 }}>
                                                 GUIA DE CONFIGURACION
                                             </div>
                                             <div style={{ color: "#8b949e", fontSize: 13, marginBottom: 14, lineHeight: 1.5 }}>
@@ -891,7 +891,7 @@ function IntegrationsSection() {
                                                     <div key={i} style={{ display: "flex", gap: 12 }}>
                                                         <div style={{
                                                             width: 24, height: 24, borderRadius: "50%", flexShrink: 0,
-                                                            background: "#1f6feb33", color: "#58a6ff",
+                                                            background: "#1f6feb33", color: "#00e5cc",
                                                             display: "flex", alignItems: "center", justifyContent: "center",
                                                             fontSize: 12, fontWeight: 600, marginTop: 1,
                                                         }}>
@@ -911,7 +911,7 @@ function IntegrationsSection() {
                                                                     rel="noopener noreferrer"
                                                                     style={{
                                                                         display: "inline-block", marginTop: 4,
-                                                                        color: "#58a6ff", fontSize: 12, textDecoration: "none",
+                                                                        color: "#00e5cc", fontSize: 12, textDecoration: "none",
                                                                     }}
                                                                 >
                                                                     {step.linkLabel || step.link} &rarr;

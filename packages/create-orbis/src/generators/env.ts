@@ -80,6 +80,13 @@ export function generateEnv(config: OrbisConfig): string {
         lines.push("# ─── Voice Pipeline ────────────────────────────────────");
         lines.push("STT_PROVIDER=whisper");
         lines.push("TTS_PROVIDER=kokoro");
+        lines.push("# For cloud TTS with masculine JARVIS-like voice:");
+        lines.push("# TTS_PROVIDER=elevenlabs");
+        lines.push("# ELEVENLABS_API_KEY=your-key");
+        lines.push('# ELEVENLABS_VOICE_ID=TxGEqnHWrfWFTfGW9XjX   # "Josh" — confident male');
+        lines.push("# Or with OpenAI:");
+        lines.push("# TTS_PROVIDER=openai");
+        lines.push("# OPENAI_TTS_VOICE=onyx   # deep male voice");
     }
 
     // WhatsApp
@@ -156,6 +163,16 @@ export function generateEnv(config: OrbisConfig): string {
     if (config.cognition.includes("planning")) lines.push("COGNITION_PLANNING=true");
     if (config.cognition.includes("metacognition")) lines.push("COGNITION_METACOGNITION=true");
     if (config.cognition.includes("proactive")) lines.push("COGNITION_PROACTIVE=true");
+
+    // Genome
+    lines.push("");
+    lines.push("# ─── Prompt Genome (auto-evolving prompts) ─────────────");
+    lines.push("# Enables genetic prompt optimization: mutations, A/B testing,");
+    lines.push("# gene splicing, temporal fitness, and per-user profiles.");
+    lines.push("# GENOME_ENABLED=false");
+    lines.push("# GENOME_STRATEGY=epsilon_greedy");
+    lines.push("# GENOME_EPSILON=0.1");
+    lines.push("# GENOME_MIN_SAMPLES=5");
 
     // Ports
     lines.push("");

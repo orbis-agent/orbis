@@ -64,6 +64,7 @@ export type ToolCategory =
     | "reporting"
     | "files"
     | "canvas"
+    | "ai"
     | "utility";
 
 export type RiskLevel = "low" | "medium" | "high" | "critical";
@@ -215,6 +216,7 @@ export interface AudioChunk {
 
 export type NotificationCategory =
     | "agent"
+    | "automation"
     | "campaign"
     | "lead"
     | "competitor"
@@ -280,10 +282,25 @@ export type OrbisEvent =
     | { type: "proactive.suggestions"; userId: string; suggestions: unknown[] }
     | { type: "proactive.appointment_reminder"; userId: string; appointmentId: string; title: string }
     | { type: "proactive.invoice_overdue"; userId: string; invoiceId: string; invoiceNumber: string }
+    // ─── Sentinel ────────────────────────────────────────
+    | { type: "sentinel.health_check"; status: string; issues: string[] }
+    | { type: "sentinel.event"; userId?: string; eventType: string; severity: string; description: string }
+    | { type: "sentinel.pattern_updated"; userId: string; patterns: Record<string, unknown> }
+    // ─── Agent Protocol (A2A) ────────────────────────────
+    | { type: "agent.task_received"; correlationId: string; callerAgentId: string }
+    | { type: "agent.task_completed"; correlationId: string; durationMs: number }
     // ─── Canvas ─────────────────────────────────────────
     | { type: "canvas.updated"; sessionId: string; canvasId: string; version: number }
     // ─── Memory ─────────────────────────────────────────
     | { type: "memory.stored"; userId: string; key: string; category: string }
+    // ─── Genome ───────────────────────────────────────────
+    | { type: "genome.allele_selected"; userId: string; gene: string; variant: string; fitness: number }
+    | { type: "genome.performance_recorded"; userId: string; gene: string; variant: string; score: number; fitness: number }
+    | { type: "genome.mutation_created"; userId: string; gene: string; variant: string; parentVariant: string; generation: number }
+    | { type: "genome.immune_block"; userId: string; gene: string; variant: string; drop: number }
+    | { type: "genome.model_drift"; userId: string; previousModel: string; currentModel: string }
+    | { type: "genome.experiment_significant"; userId: string; experimentId: number; gene: string; winner: string; pValue: number }
+    | { type: "genome.splice_created"; userId: string; gene: string; variant: string; parents: [string, string] }
     // ─── Plugin lifecycle ───────────────────────────────
     | { type: "plugin.registered"; pluginName: string; toolCount: number }
     | { type: "plugin.error"; pluginName: string; toolName: string; error: string };
@@ -320,6 +337,7 @@ export interface CognitionConfig {
     enablePlanning: boolean;
     enableMetaCognition: boolean;
     enableProactive: boolean;
+    enableAutoSkills: boolean;
     reflectionMinMessages: number;
     evaluationThreshold: number;
 }

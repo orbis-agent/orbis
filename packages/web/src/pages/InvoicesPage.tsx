@@ -115,7 +115,7 @@ export function InvoicesPage() {
                         }}>
                             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                                 <div>
-                                    <span style={{ color: "#58a6ff", fontSize: 14, fontWeight: 600 }}>
+                                    <span style={{ color: "#00e5cc", fontSize: 14, fontWeight: 600 }}>
                                         {inv.invoice_number}
                                     </span>
                                     {inv.contact_name && (
@@ -166,7 +166,7 @@ function ActionBtn({ label, onClick, color }: { label: string; onClick: () => vo
         <button onClick={onClick} style={{
             padding: "3px 10px",
             background: "transparent",
-            color: color || "#58a6ff",
+            color: color || "#00e5cc",
             border: `1px solid ${color || "#30363d"}`,
             borderRadius: 4,
             cursor: "pointer",
@@ -328,7 +328,7 @@ function invoiceStatusBg(status: string): string {
 function invoiceStatusFg(status: string): string {
     switch (status) {
         case "paid": return "#3fb950";
-        case "sent": return "#58a6ff";
+        case "sent": return "#00e5cc";
         case "draft": return "#8b949e";
         case "overdue": return "#f85149";
         case "cancelled": return "#484f58";

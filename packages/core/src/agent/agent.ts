@@ -29,10 +29,13 @@ import { PromptComposer, type UserPromptPreferences } from "../prompts/composer.
 import { EmailConfigService } from "../email/email-config-service.js";
 import type { KnowledgeBaseManager } from "../knowledge/knowledge-base.js";
 import { generateId, truncate } from "@orbis/shared";
-import { loadCognitionConfig, parseThinking, ReflectionEngine, SelfEvaluator, KnowledgeGraph, TaskPlanner, SkillForge, MetaCognition, WorkspaceLearning } from "../cognition/index.js";
+import { loadCognitionConfig, parseThinking, ReflectionEngine, SelfEvaluator, KnowledgeGraph, TaskPlanner, SkillForge, MetaCognition, WorkspaceLearning, AutoSkillDetector, ToolNeedDetector } from "../cognition/index.js";
 import type { ToolCallRecord } from "../cognition/index.js";
 import { logger } from "../logger.js";
 import { eventBus } from "../events/event-bus.js";
+import { PromptGenome } from "../genome/prompt-genome.js";
+import { GenomeMutator } from "../genome/genome-mutator.js";
+import { ExecutionProofEngine } from "../security/execution-proofs.js";
 
 const agentLog = logger.child({ module: "agent" });
 
@@ -41,10 +44,11 @@ const MAX_TOKENS = 8192;
 const COMPACTION_THRESHOLD = 30; // messages before compaction kicks in
 const COMPACTION_KEEP_RECENT = 10; // keep last N messages uncompacted
 
-/** Built-in tool: load_skill — lets the agent load detailed skill instructions */
+/** Built-in tool: load_skill — lets the agent load detailed skill instructions.
+ *  Multiple skills can be loaded simultaneously for complex tasks. */
 const LOAD_SKILL_TOOL = {
     name: "load_skill",
-    description: "Load detailed instructions for a specific skill. Use this when the user's request matches an available skill. The skill will provide step-by-step instructions for completing the task.",
+    description: "Load detailed instructions for a skill. You can (and SHOULD) load MULTIPLE skills at once for complex tasks — each call ADDS to the active skill set, it does not replace. For example: load 'lead-research' + 'email' together for a full outreach workflow. Always load skills before attempting a complex task.",
     input_schema: {
         type: "object",
         properties: {
@@ -54,6 +58,48 @@ const LOAD_SKILL_TOOL = {
             },
         },
         required: ["slug"],
+    },
+};
+
+/** Built-in tool: create_skill — agent can create new skills dynamically */
+const CREATE_SKILL_TOOL = {
+    name: "create_skill",
+    description: "Create a new reusable skill when no existing skill covers the user's need. Skills are markdown files with step-by-step instructions that you can load in future conversations. Write skills for workflows you'll likely repeat. Include clear step-by-step instructions with the tools involved.",
+    input_schema: {
+        type: "object",
+        properties: {
+            slug: {
+                type: "string",
+                description: "Short kebab-case identifier (e.g., 'social-media-post', 'invoice-followup')",
+            },
+            name: {
+                type: "string",
+                description: "Human-readable skill name",
+            },
+            description: {
+                type: "string",
+                description: "One-line description of what this skill does",
+            },
+            tools: {
+                type: "array",
+                description: "List of tool names this skill uses (e.g., ['google_search', 'email_send'])",
+            },
+            instructions: {
+                type: "string",
+                description: "Full markdown instructions with step-by-step workflow. Be specific and detailed — this is what you'll follow when the skill is loaded.",
+            },
+        },
+        required: ["slug", "name", "description", "tools", "instructions"],
+    },
+};
+
+/** Built-in tool: list_active_skills — see which skills are currently loaded */
+const LIST_ACTIVE_SKILLS_TOOL = {
+    name: "list_active_skills",
+    description: "List all skills currently loaded in this session. Use this to check what instructions are active before deciding whether to load more.",
+    input_schema: {
+        type: "object",
+        properties: {},
     },
 };
 
@@ -138,8 +184,8 @@ const DESKTOP_ALL_TOOLS = new Set([...DESKTOP_ACTION_TOOLS, ...DESKTOP_VERIFY_TO
 
 export class OrbisAgent {
     private security = new SecurityGate();
-    private loadedSkills = new Map<string, string>(); // sessionId → skill instructions
-    private promptComposer = new PromptComposer();
+    private loadedSkills = new Map<string, Map<string, string>>(); // sessionId → Map<slug, instructions>
+    private promptComposer: PromptComposer;
     private scriptRunner = new SkillScriptRunner(getSkillsDirectory());
     private cognitionConfig: CognitionConfig;
     private reflectionEngine: ReflectionEngine;
@@ -149,6 +195,11 @@ export class OrbisAgent {
     private skillForge: SkillForge;
     private metaCognition: MetaCognition;
     private workspaceLearning: WorkspaceLearning;
+    private autoSkillDetector: AutoSkillDetector;
+    private toolNeedDetector: ToolNeedDetector;
+    private genome?: PromptGenome;
+    private genomeMutator?: GenomeMutator;
+    private proofEngine?: ExecutionProofEngine;
     /** Per-session desktop action tracking for visual verification guard */
     private desktopTrackers = new Map<string, DesktopActionTracker>();
 
@@ -158,6 +209,7 @@ export class OrbisAgent {
         private plugins: PluginManager,
         private db: DatabaseClient,
         private knowledgeBase?: KnowledgeBaseManager,
+        proofEngine?: ExecutionProofEngine,
     ) {
         this.cognitionConfig = loadCognitionConfig();
         this.reflectionEngine = new ReflectionEngine(provider, memory, this.cognitionConfig);
@@ -167,6 +219,21 @@ export class OrbisAgent {
         this.skillForge = new SkillForge(provider, db, this.cognitionConfig);
         this.metaCognition = new MetaCognition(provider, memory, db, this.cognitionConfig);
         this.workspaceLearning = new WorkspaceLearning(provider, db, this.cognitionConfig);
+        this.autoSkillDetector = new AutoSkillDetector(provider, db, this.cognitionConfig);
+        this.toolNeedDetector = new ToolNeedDetector(provider, db, this.cognitionConfig, this.skillForge);
+
+        // Proof engine (optional — enabled via EXECUTION_PROOFS_ENABLED)
+        this.proofEngine = proofEngine;
+
+        // Prompt Genome (optional — enabled via GENOME_ENABLED)
+        if (process.env.GENOME_ENABLED === "true") {
+            this.genome = new PromptGenome(db, { enabled: true });
+            this.genomeMutator = new GenomeMutator(provider, this.genome);
+            this.metaCognition.setGenomeMutator(this.genomeMutator);
+        }
+
+        // Composer (with optional genome)
+        this.promptComposer = new PromptComposer(undefined, this.genome);
     }
 
     /**
@@ -198,6 +265,56 @@ export class OrbisAgent {
     /** Get the WorkspaceLearning instance (for scheduler use) */
     getWorkspaceLearning() {
         return this.workspaceLearning;
+    }
+
+    /** Get the ExecutionProofEngine instance (for external use) */
+    getProofEngine() {
+        return this.proofEngine;
+    }
+
+    /** Get the PromptGenome instance (for genome API route) */
+    getGenome() {
+        return this.genome;
+    }
+
+    /** Get the GenomeMutator instance (for genome API route) */
+    getGenomeMutator() {
+        return this.genomeMutator;
+    }
+
+    /**
+     * Process an agent-to-agent task (A2A protocol).
+     * Creates a system session, processes the task, and returns the response.
+     */
+    async processAgentTask(
+        task: string,
+        callerAgentId: string,
+        correlationId: string,
+    ): Promise<{ response: string; toolsUsed: string[]; sessionId: string }> {
+        const systemUserId = process.env.AGENT_SYSTEM_USER_ID || "system_agent";
+        const session = await this.createSession(systemUserId, "api");
+
+        agentLog.info({ correlationId, callerAgentId, sessionId: session.id }, "Processing agent task");
+
+        const response = await this.processMessage(
+            session.id,
+            systemUserId,
+            `[A2A Task from ${callerAgentId}] ${task}`,
+            "api",
+        );
+
+        // Collect tool names used in this session
+        const toolResult = await this.db.query(
+            `SELECT DISTINCT tool_name FROM audit_log
+             WHERE session_id = $1 AND tool_name IS NOT NULL`,
+            [session.id],
+        ).catch(() => ({ rows: [] }));
+
+        return {
+            response,
+            toolsUsed: toolResult.rows.map((r: any) => r.tool_name),
+            sessionId: session.id,
+        };
     }
 
     /** Create a new session */
@@ -289,6 +406,9 @@ export class OrbisAgent {
             return "";
         });
 
+        // Build learned behaviors context (top meta-insights from self-improvement)
+        const learnedBehaviors = await this.buildLearnedBehaviors(userId);
+
         // Check if the message needs autonomous planning
         const toolNames = pluginTools.map((t: any) => t.name as string);
         const plan = planner.shouldPlan(userMessage)
@@ -297,12 +417,18 @@ export class OrbisAgent {
         const planContext = plan ? planner.formatPlanForPrompt(plan) : "";
 
         // Add built-in tools (skills, memory, scripts)
-        const tools = [...pluginTools, LOAD_SKILL_TOOL, SAVE_MEMORY_TOOL, RUN_SCRIPT_TOOL, QUERY_KB_TOOL];
+        const tools = [...pluginTools, LOAD_SKILL_TOOL, CREATE_SKILL_TOOL, LIST_ACTIVE_SKILLS_TOOL, SAVE_MEMORY_TOOL, RUN_SCRIPT_TOOL, QUERY_KB_TOOL];
 
         // Build modular system prompt (with optional chain-of-thought reasoning)
-        const skillInstructions = this.loadedSkills.get(sessionId) || "";
+        // Compose instructions from all loaded skills for this session
+        const sessionSkills = this.loadedSkills.get(sessionId);
+        const skillInstructions = sessionSkills
+            ? Array.from(sessionSkills.entries())
+                .map(([slug, instructions]) => `### Skill: ${slug}\n${instructions}`)
+                .join("\n\n---\n\n")
+            : "";
         const userPreferences = this.getPromptPreferences(userMetadata);
-        const systemPrompt = this.promptComposer.build({
+        const [systemPrompt, activeAlleles] = await this.promptComposer.build({
             memoryContext,
             skillInstructions,
             pluginTools: pluginTools as Record<string, unknown>[],
@@ -312,7 +438,9 @@ export class OrbisAgent {
             knowledgeBaseContext,
             planContext,
             workspaceContext,
+            learnedBehaviors,
             visionEnabled: !!visionFrame,
+            genomeContext: this.genome ? { model: this.provider.model, userId } : undefined,
         });
 
         // Build message array with context compaction
@@ -397,16 +525,43 @@ export class OrbisAgent {
         });
 
         // Fire-and-forget: Self-Evaluation (Layer 3) — uses per-request instance
+        // Result is also used for genome performance recording (no duplicate calls)
         if (allToolCalls.length > 0) {
             evaluator.evaluate(
                 sessionId, userId, userMessage, finalResponse, allToolCalls,
-            ).then((result) => {
+            ).then(async (result) => {
                 if (result) {
                     eventBus.emit({
                         type: "cognition.evaluation.completed",
                         sessionId, userId,
                         score: result.score, taskType: result.taskType,
                     });
+
+                    // Genome performance recording — update prompt fitness with context
+                    if (this.genome && activeAlleles.size > 0) {
+                        const genomeCtx = {
+                            model: this.provider.model,
+                            taskType: result.taskType,
+                            userId,
+                        };
+                        for (const [gene, variant] of activeAlleles) {
+                            this.genome.recordPerformance(gene, variant, result.score, genomeCtx).catch(() => {});
+                        }
+                    }
+
+                    // Trigger mini metacognition every 10 evaluations
+                    try {
+                        const evalCount = await this.db.query(
+                            `SELECT COUNT(*) FROM performance_log
+                             WHERE user_id = $1 AND created_at > NOW() - INTERVAL '24 hours'`,
+                            [userId],
+                        );
+                        if (parseInt(evalCount.rows[0].count) % 10 === 0 && parseInt(evalCount.rows[0].count) > 0) {
+                            this.metaCognition.analyze(userId).catch(err =>
+                                agentLog.debug({ err }, "Triggered metacognition failed"),
+                            );
+                        }
+                    } catch { /* ignore count errors */ }
                 }
             }).catch((err) => {
                 agentLog.warn({ sessionId, err }, "Self-evaluation failed");
@@ -440,6 +595,26 @@ export class OrbisAgent {
         }).catch((err) => {
             agentLog.warn({ sessionId, err }, "Reflection failed");
         });
+
+        // Fire-and-forget: Auto-Skill Detection (Layer 5) — detect repeated tool patterns
+        if (allToolCalls.length >= 2) {
+            this.autoSkillDetector.analyzeAndForge(
+                userId, sessionId, userMessage, allToolCalls,
+            ).catch((err) => {
+                agentLog.debug({ sessionId, err }, "Auto-skill detection failed");
+            });
+        }
+
+        // Fire-and-forget: Tool Need Detection — detect missing capabilities
+        const anyFailed = allToolCalls.some(tc => !tc.success);
+        if (anyFailed || finalResponse) {
+            this.toolNeedDetector.analyze(
+                userId, sessionId, userMessage, finalResponse,
+                allToolCalls, toolNames,
+            ).catch((err) => {
+                agentLog.debug({ sessionId, err }, "Tool need detection failed");
+            });
+        }
 
         return finalResponse;
     }
@@ -635,7 +810,7 @@ export class OrbisAgent {
 
         for (const call of toolCalls) {
             const name = call.name!;
-            if (name === "load_skill" || name === "save_memory" || name === "run_script" || name === "query_knowledge_base") {
+            if (name === "load_skill" || name === "create_skill" || name === "list_active_skills" || name === "save_memory" || name === "run_script" || name === "query_knowledge_base") {
                 builtInCalls.push(call);
             } else {
                 pluginCalls.push(call);
@@ -654,6 +829,16 @@ export class OrbisAgent {
             let result: ToolResult;
             if (toolName === "load_skill") {
                 result = this.handleLoadSkill(sessionId, toolArgs.slug as string);
+            } else if (toolName === "create_skill") {
+                result = await this.handleCreateSkill(
+                    toolArgs.slug as string,
+                    toolArgs.name as string,
+                    toolArgs.description as string,
+                    toolArgs.tools as string[],
+                    toolArgs.instructions as string,
+                );
+            } else if (toolName === "list_active_skills") {
+                result = this.handleListActiveSkills(sessionId);
             } else if (toolName === "run_script") {
                 result = await this.handleRunScript(
                     userId,
@@ -678,6 +863,15 @@ export class OrbisAgent {
                 content: JSON.stringify(result.data || result.error),
                 is_error: !result.success,
             });
+
+            // Execution proof for built-in tools
+            if (this.proofEngine?.isEnabled()) {
+                this.proofEngine.createBuiltInProof(
+                    userId, sessionId, toolName, toolArgs,
+                    { success: result.success },
+                );
+            }
+
             emit({ type: "tool.completed", sessionId, toolName, result });
         }
 
@@ -737,6 +931,17 @@ export class OrbisAgent {
                     result.success ? undefined : result.error,
                     durationMs,
                 ).catch(() => {});
+
+                // Execution proof (fire-and-forget)
+                if (this.proofEngine?.isEnabled()) {
+                    this.proofEngine.createProof(
+                        userId, sessionId, toolName,
+                        { args: truncate(JSON.stringify(toolArgs), 500) },
+                        { success: result.success, data: truncate(JSON.stringify(result.data || result.error), 500) },
+                        toolDef?.riskLevel || "low",
+                        durationMs,
+                    );
+                }
 
                 emit({ type: "tool.completed", sessionId, toolName, result });
                 await this.storeMessage(sessionId, "tool", result, toolName).catch(() => {});
@@ -818,12 +1023,20 @@ export class OrbisAgent {
         if (!skill) {
             return {
                 success: false,
-                error: `Skill "${slug}" not found. Available skills: ${listSkills().map(s => s.slug).join(", ") || "none"}`,
+                error: `Skill "${slug}" not found. Available skills: ${listSkills().map(s => s.slug).join(", ") || "none"}. If no skill fits, use create_skill to make one.`,
             };
         }
 
-        // Store loaded skill instructions for this session
-        this.loadedSkills.set(sessionId, skill.instructions);
+        // Add skill to session's active skills (accumulate, don't replace)
+        if (!this.loadedSkills.has(sessionId)) {
+            this.loadedSkills.set(sessionId, new Map());
+        }
+        const sessionSkills = this.loadedSkills.get(sessionId)!;
+        const alreadyLoaded = sessionSkills.has(slug);
+        sessionSkills.set(slug, skill.instructions);
+
+        const activeCount = sessionSkills.size;
+        const activeList = Array.from(sessionSkills.keys()).join(", ");
 
         return {
             success: true,
@@ -832,7 +1045,80 @@ export class OrbisAgent {
                 description: skill.description,
                 toolsRequired: skill.toolsRequired,
                 instructions: skill.instructions,
-                message: `Skill "${skill.name}" loaded. Follow the instructions to complete the task.`,
+                alreadyLoaded,
+                activeSkills: activeList,
+                activeCount,
+                message: alreadyLoaded
+                    ? `Skill "${skill.name}" was already loaded (refreshed). Active skills (${activeCount}): ${activeList}`
+                    : `Skill "${skill.name}" loaded. Active skills (${activeCount}): ${activeList}. Load more skills if the task requires them.`,
+            },
+        };
+    }
+
+    private async handleCreateSkill(
+        slug: string,
+        name: string,
+        description: string,
+        tools: string[],
+        instructions: string,
+    ): Promise<ToolResult> {
+        try {
+            const { writeFileSync, existsSync: fileExists } = await import("fs");
+            const { join } = await import("path");
+            const skillsDir = getSkillsDirectory();
+
+            // Validate slug
+            if (!/^[a-z0-9-]+$/.test(slug)) {
+                return { success: false, error: "Skill slug must be lowercase letters, numbers, and hyphens only." };
+            }
+
+            const filePath = join(skillsDir, `${slug}.md`);
+            if (fileExists(filePath)) {
+                return { success: false, error: `Skill "${slug}" already exists. Use a different slug or load the existing one.` };
+            }
+
+            // Build the skill markdown with frontmatter
+            const toolsList = tools.map(t => `"${t}"`).join(", ");
+            const content = `---\nname: "${name}"\ndescription: "${description}"\ntools: [${toolsList}]\n---\n\n# ${name}\n\n${instructions}\n`;
+
+            writeFileSync(filePath, content, "utf-8");
+            agentLog.info({ slug, name }, "New skill created by agent");
+
+            return {
+                success: true,
+                data: {
+                    slug,
+                    name,
+                    description,
+                    tools,
+                    message: `Skill "${name}" created (${slug}.md). You can now use load_skill("${slug}") to load it in this or future sessions.`,
+                },
+            };
+        } catch (err) {
+            return { success: false, error: `Failed to create skill: ${(err as Error).message}` };
+        }
+    }
+
+    private handleListActiveSkills(sessionId: string): ToolResult {
+        const sessionSkills = this.loadedSkills.get(sessionId);
+        if (!sessionSkills || sessionSkills.size === 0) {
+            return {
+                success: true,
+                data: {
+                    activeSkills: [],
+                    count: 0,
+                    message: "No skills loaded in this session. Use load_skill to load one or more skills.",
+                },
+            };
+        }
+
+        const activeSkills = Array.from(sessionSkills.keys());
+        return {
+            success: true,
+            data: {
+                activeSkills,
+                count: activeSkills.length,
+                message: `${activeSkills.length} skill(s) active: ${activeSkills.join(", ")}`,
             },
         };
     }
@@ -995,9 +1281,35 @@ export class OrbisAgent {
             enablePlanning: userPrefs.enablePlanning ?? this.cognitionConfig.enablePlanning,
             enableMetaCognition: userPrefs.enableMetaCognition ?? this.cognitionConfig.enableMetaCognition,
             enableProactive: userPrefs.enableProactive ?? this.cognitionConfig.enableProactive,
+            enableAutoSkills: userPrefs.enableAutoSkills ?? this.cognitionConfig.enableAutoSkills,
             reflectionMinMessages: this.cognitionConfig.reflectionMinMessages,
             evaluationThreshold: this.cognitionConfig.evaluationThreshold,
         };
+    }
+
+    /** Build "Learned Behaviors" section from top meta-insights stored as memories */
+    private async buildLearnedBehaviors(userId: string): Promise<string> {
+        try {
+            const result = await this.db.query(
+                `SELECT content FROM memories
+                 WHERE user_id = $1
+                   AND category = 'reflection'
+                   AND content LIKE '[Self-improvement]%'
+                 ORDER BY access_count DESC, updated_at DESC
+                 LIMIT 5`,
+                [userId],
+            );
+
+            if (result.rows.length === 0) return "";
+
+            const behaviors = result.rows
+                .map((r: any) => `- ${(r.content as string).replace("[Self-improvement] ", "")}`)
+                .join("\n");
+
+            return `## Learned Behaviors\nThese are lessons you've learned from past interactions. Apply them proactively:\n${behaviors}`;
+        } catch {
+            return "";
+        }
     }
 
     private async storeMessage(sessionId: string, role: string, content: unknown, toolName?: string, thinking?: string | null) {

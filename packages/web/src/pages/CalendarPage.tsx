@@ -121,7 +121,7 @@ export function CalendarPage() {
                                 }}>
                                     <div>
                                         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                                            <span style={{ color: "#58a6ff", fontSize: 13, fontWeight: 600, minWidth: 50 }}>
+                                            <span style={{ color: "#00e5cc", fontSize: 13, fontWeight: 600, minWidth: 50 }}>
                                                 {formatTime(apt.start_at)}
                                             </span>
                                             <span style={{ color: "#e6edf3", fontSize: 15 }}>{apt.title}</span>
@@ -144,7 +144,7 @@ export function CalendarPage() {
                                         borderRadius: 12,
                                         fontSize: 11,
                                         background: apt.status === "scheduled" ? "#0d419d33" : apt.status === "completed" ? "#23863633" : "#21262d",
-                                        color: apt.status === "scheduled" ? "#58a6ff" : apt.status === "completed" ? "#3fb950" : "#8b949e",
+                                        color: apt.status === "scheduled" ? "#00e5cc" : apt.status === "completed" ? "#3fb950" : "#8b949e",
                                     }}>
                                         {apt.status}
                                     </span>

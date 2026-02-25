@@ -39,6 +39,13 @@ import { eventBus } from "./events/event-bus.js";
 import { loggingMiddleware } from "./events/logging-middleware.js";
 import { initWsBridge } from "./events/ws-bridge.js";
 import multer from "multer";
+import { ExecutionProofEngine } from "./security/execution-proofs.js";
+import { createProofsRouter } from "./routes/proofs.js";
+import { createAgentProtocolRouter } from "./routes/agent-protocol.js";
+import { ContextSentinel } from "./sentinel/context-sentinel.js";
+import { createGenomeRouter } from "./routes/genome.js";
+import { ABTestingEngine } from "./genome/ab-testing.js";
+import { GeneSplicer } from "./genome/gene-splicer.js";
 
 const REFRESH_TOKEN_COOKIE = "orbis_rt";
 const REFRESH_TOKEN_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -209,6 +216,19 @@ async function loadPlugins(plugins: PluginManager, scheduler: Scheduler, databas
                     await plugin.initialize({
                         anthropicKey: process.env.ANTHROPIC_API_KEY,
                     });
+                } else if (plugin.name === "n8n") {
+                    await plugin.initialize({
+                        baseUrl: process.env.N8N_BASE_URL,
+                        apiKey: process.env.N8N_API_KEY,
+                    });
+                } else if (plugin.name === "code") {
+                    await plugin.initialize({
+                        workspaceDir: process.env.CODE_WORKSPACE_DIR,
+                    });
+                } else if (plugin.name === "replicate") {
+                    await plugin.initialize({
+                        apiToken: process.env.REPLICATE_API_TOKEN,
+                    });
                 } else {
                     await plugin.initialize({});
                 }
@@ -246,12 +266,57 @@ export async function createServer() {
     // Auto-discover and load plugins
     await loadPlugins(plugins, scheduler, db);
 
+    // ─── Execution Proofs (optional) ────────────────────
+    let proofEngine: ExecutionProofEngine | undefined;
+    if (process.env.EXECUTION_PROOFS_ENABLED === "true") {
+        proofEngine = new ExecutionProofEngine(db);
+        log.info("Execution proof engine enabled");
+    }
+
     const knowledgeBase = new KnowledgeBaseManager(db);
-    const agent = new OrbisAgent(provider, memory, plugins, db, knowledgeBase);
+    const agent = new OrbisAgent(provider, memory, plugins, db, knowledgeBase, proofEngine);
 
     // ─── CRM Routes ────────────────────────────────────
     const crmRouter = createCrmRouter(db);
     app.use("/api/crm", requireAuth, crmRouter);
+
+    // ─── Proofs Routes (optional) ──────────────────────
+    if (proofEngine) {
+        const proofsRouter = createProofsRouter(proofEngine);
+        app.use("/api/proofs", requireAuth, proofsRouter);
+    }
+
+    // ─── Agent Protocol A2A (optional) ─────────────────
+    if (process.env.AGENT_API_KEY) {
+        const agentProtocolRouter = createAgentProtocolRouter(agent, db, proofEngine);
+        app.use("/api/agent", agentProtocolRouter);
+        log.info("Agent-to-Agent protocol enabled");
+    }
+
+    // ─── Genome REST API (optional) ────────────────────
+    const genome = agent.getGenome();
+    const genomeMutator = agent.getGenomeMutator();
+    if (genome && genomeMutator) {
+        const abTesting = new ABTestingEngine(db, genome);
+        const splicer = new GeneSplicer(provider, genome);
+        genome.setABTesting(abTesting);
+        splicer.setABTesting(abTesting);
+        genomeMutator.setSplicer(splicer);
+        const genomeRouter = createGenomeRouter(genome, genomeMutator, splicer, abTesting, db);
+        app.use("/api/genome", requireAuth, genomeRouter);
+        log.info("Genome evolution API enabled");
+    }
+
+    // ─── Context Sentinel (optional) ───────────────────
+    let sentinel: ContextSentinel | undefined;
+    if (process.env.SENTINEL_ENABLED === "true") {
+        sentinel = new ContextSentinel(db, {
+            tickIntervalMs: parseInt(process.env.SENTINEL_TICK_INTERVAL_MS || "60000", 10),
+            healthCheckIntervalMs: parseInt(process.env.SENTINEL_HEALTH_INTERVAL_MS || "300000", 10),
+        });
+        sentinel.start();
+        log.info("Context sentinel started");
+    }
 
     // ─── Proactive Engines ─────────────────────────────
     // Server-level proactive: appointment reminders + overdue invoices
@@ -283,7 +348,11 @@ export async function createServer() {
                     if (!proactiveEnabled) continue;
                 } catch { /* on error, fall through to run */ }
 
-                const suggestions = await cognitionProactive.detectOpportunities(row.user_id);
+                // Build sentinel context if available
+                const sentinelContext = sentinel
+                    ? await sentinel.buildSentinelContext(row.user_id).catch(() => undefined)
+                    : undefined;
+                const suggestions = await cognitionProactive.detectOpportunities(row.user_id, sentinelContext);
                 if (suggestions.length > 0) {
                     log.info({ userId: row.user_id, count: suggestions.length }, "Proactive suggestions generated");
                     eventBus.emit({
@@ -341,11 +410,28 @@ export async function createServer() {
 
     scheduler.onReminder(async (reminder) => {
         logger.info({ userId: reminder.userId, message: reminder.message }, "Reminder triggered");
-        await db.query(
+        const notifResult = await db.query(
             `INSERT INTO notifications (user_id, category, type, title, body, severity)
-             VALUES ($1, 'agent', 'reminder', 'Reminder', $2, 'info')`,
+             VALUES ($1, 'agent', 'reminder', 'Reminder', $2, 'info')
+             RETURNING id, category, type, title, body, severity, is_read, created_at`,
             [reminder.userId, reminder.message],
         );
+        if (notifResult.rows[0]) {
+            eventBus.emit({
+                type: "notification.created",
+                notification: {
+                    id: notifResult.rows[0].id,
+                    userId: reminder.userId,
+                    category: "agent",
+                    type: "reminder",
+                    title: "Reminder",
+                    body: reminder.message,
+                    severity: "info",
+                    isRead: false,
+                    createdAt: notifResult.rows[0].created_at,
+                },
+            });
+        }
     });
 
     scheduler.start();
@@ -374,12 +460,14 @@ export async function createServer() {
 
     // Track connected clients by session
     const clients = new Map<string, Set<WebSocket>>();
+    // Track connected clients by userId (for user-scoped proactive events)
+    const userClients = new Map<string, Set<WebSocket>>();
     // Track latest vision frame per session (in-memory only, never persisted)
     const visionFrames = new Map<string, Buffer>();
 
     // ─── EventBus wiring ──────────────────────────────────
     eventBus.use(loggingMiddleware);
-    const unwsBridge = initWsBridge(clients);
+    const unwsBridge = initWsBridge(clients, userClients);
 
     function broadcast(sessionId: string, event: OrbisEvent) {
         const sockets = clients.get(sessionId);
@@ -431,6 +519,13 @@ export async function createServer() {
                 clients.delete(sessionId);
                 visionFrames.delete(sessionId);
             }
+            // Remove from user-scoped tracking
+            if (wsUserId) {
+                userClients.get(wsUserId)?.delete(ws);
+                if (userClients.get(wsUserId)?.size === 0) {
+                    userClients.delete(wsUserId);
+                }
+            }
         });
 
         ws.on("message", async (raw) => {
@@ -478,6 +573,10 @@ export async function createServer() {
 
                         if (!clients.has(sessionId)) clients.set(sessionId, new Set());
                         clients.get(sessionId)!.add(ws);
+
+                        // Track by userId for user-scoped proactive events
+                        if (!userClients.has(userId)) userClients.set(userId, new Set());
+                        userClients.get(userId)!.add(ws);
 
                         ws.send(JSON.stringify({ type: "auth", status: "ok" }));
                     } else {
@@ -548,6 +647,13 @@ export async function createServer() {
                                     if (approved) {
                                         // Approve the entire category (all desktop_*, all email_*, etc.)
                                         approvedCategories.add(category);
+                                    }
+                                    // Execution proof for approval events
+                                    if (proofEngine?.isEnabled() && wsUserId) {
+                                        proofEngine.createApprovalProof(
+                                            wsUserId, sessionId, toolName,
+                                            approved, riskLevel,
+                                        );
                                     }
                                     resolve(approved);
                                 }, timer
@@ -722,7 +828,7 @@ export async function createServer() {
 
     // ─── Health (public) ────────────────────────────────
 
-    app.get("/health", async (_req, res) => {
+    const healthHandler = async (_req: any, res: any) => {
         let dbOk = false;
         try {
             await db.query("SELECT 1");
@@ -742,7 +848,9 @@ export async function createServer() {
             database: dbOk ? "connected" : "disconnected",
             uptime: Math.floor(process.uptime()),
         });
-    });
+    };
+    app.get("/health", healthHandler);
+    app.get("/api/health", healthHandler);
 
     // ─── Protected API Routes ───────────────────────────
 
@@ -1339,6 +1447,57 @@ export async function createServer() {
         }
     });
 
+    // ─── n8n Webhook Receiver ─────────────────────────────
+    // Receives callbacks from n8n workflows (e.g. workflow completed, errors, data push)
+
+    app.post("/api/n8n/webhook", async (req, res) => {
+        try {
+            const { event, workflowId, workflowName, executionId, data, userId } = req.body;
+
+            log.info({ event, workflowId, executionId }, "n8n webhook received");
+
+            if (userId) {
+                // Push notification to the user if we have their ID
+                const title = event === "workflow.error"
+                    ? `Workflow Error: ${workflowName || workflowId}`
+                    : `Workflow: ${workflowName || workflowId}`;
+                const body = event === "workflow.error"
+                    ? `Execution ${executionId} failed. Check n8n for details.`
+                    : data?.message || `Execution ${executionId} completed.`;
+                const severity = event === "workflow.error" ? "warning" : "info";
+
+                const notifResult = await db.query(
+                    `INSERT INTO notifications (user_id, category, type, title, body, severity, metadata)
+                     VALUES ($1, 'automation', $2, $3, $4, $5, $6)
+                     RETURNING id, category, type, title, body, severity, is_read, created_at`,
+                    [userId, event || "n8n.webhook", title, body, severity, JSON.stringify({ workflowId, executionId, data })],
+                );
+
+                if (notifResult.rows[0]) {
+                    eventBus.emit({
+                        type: "notification.created",
+                        notification: {
+                            id: notifResult.rows[0].id,
+                            userId,
+                            category: "automation",
+                            type: event || "n8n.webhook",
+                            title,
+                            body,
+                            severity,
+                            isRead: false,
+                            createdAt: notifResult.rows[0].created_at,
+                        },
+                    });
+                }
+            }
+
+            res.json({ received: true });
+        } catch (err) {
+            log.error({ err }, "n8n webhook processing error");
+            res.status(500).json(safeError(err));
+        }
+    });
+
     // ─── Audit Log ──────────────────────────────────────
 
     app.get("/api/audit", requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -1382,6 +1541,12 @@ export async function createServer() {
 
         scheduler.stop();
         unwsBridge();
+
+        // Stop sentinel daemon
+        if (sentinel) sentinel.stop();
+
+        // Flush execution proofs buffer
+        if (proofEngine) await proofEngine.shutdown().catch(() => {});
 
         // Close WebSocket connections
         for (const [, sockets] of clients) {

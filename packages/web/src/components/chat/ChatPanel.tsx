@@ -190,7 +190,7 @@ export function ChatPanel({
                         padding: 24,
                         gap: 24,
                     }}>
-                        <MiniOrb size={56} state="idle" />
+                        <MiniOrb size={120} state="idle" />
                         <h2 style={{
                             color: "#e6edf3",
                             fontSize: 24,
@@ -232,7 +232,7 @@ export function ChatPanel({
                                     }}
                                     onMouseEnter={e => {
                                         e.currentTarget.style.background = "#21262d";
-                                        e.currentTarget.style.borderColor = "#58a6ff";
+                                        e.currentTarget.style.borderColor = "#00e5cc";
                                     }}
                                     onMouseLeave={e => {
                                         e.currentTarget.style.background = "#161b22";

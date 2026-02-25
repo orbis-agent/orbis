@@ -28,7 +28,7 @@ export { createServer } from "./server.js";
 export {
     loadCognitionConfig, parseThinking, ReflectionEngine, SelfEvaluator,
     KnowledgeGraph, TaskPlanner, SkillForge, MetaCognition,
-    ProactiveEngine, WorkspaceLearning,
+    ProactiveEngine, WorkspaceLearning, ToolNeedDetector,
 } from "./cognition/index.js";
 export type { ParsedThinking, ToolCallRecord, MetaInsight, ProactiveSuggestion } from "./cognition/index.js";
 
@@ -39,3 +39,13 @@ export type { AgentConfig, DelegationPlan } from "./agent/multi-agent.js";
 export { Sandbox } from "./security/sandbox.js";
 export { onCanvasChange, liveCanvasPlugin } from "./canvas/live-canvas.js";
 export { OrbisEventBus, eventBus } from "./events/index.js";
+
+// ─── Guardian Features ──────────────────────────────────
+export { PromptGenome } from "./genome/prompt-genome.js";
+export type { ActiveAlleles, GeneAllele, GenomeSelectionContext } from "./genome/prompt-genome.js";
+export { GenomeMutator } from "./genome/genome-mutator.js";
+export { ABTestingEngine } from "./genome/ab-testing.js";
+export { GeneSplicer } from "./genome/gene-splicer.js";
+export { ExecutionProofEngine } from "./security/execution-proofs.js";
+export { ContextSentinel } from "./sentinel/context-sentinel.js";
+export { AgentClient } from "./agent/agent-client.js";

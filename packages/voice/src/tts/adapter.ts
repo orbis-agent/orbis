@@ -79,7 +79,8 @@ export class ElevenLabsTTS implements TTSAdapter {
 
     constructor(apiKey?: string, voiceId?: string) {
         this.apiKey = apiKey || process.env.ELEVENLABS_API_KEY || "";
-        this.voiceId = voiceId || "21m00Tcm4TlvDq8ikWAM"; // Default: Rachel
+        // Default: "Josh" — confident, natural male voice (JARVIS-like)
+        this.voiceId = voiceId || process.env.ELEVENLABS_VOICE_ID || "TxGEqnHWrfWFTfGW9XjX";
     }
 
     async speak(text: string, _language: string, onChunk: (chunk: AudioChunk) => void): Promise<void> {
@@ -97,6 +98,12 @@ export class ElevenLabsTTS implements TTSAdapter {
                     text,
                     model_id: "eleven_multilingual_v2",
                     output_format: "pcm_24000",
+                    voice_settings: {
+                        stability: 0.5,
+                        similarity_boost: 0.75,
+                        style: 0.3,
+                        use_speaker_boost: true,
+                    },
                 }),
             },
         );
@@ -148,9 +155,9 @@ export class OpenAITTS implements TTSAdapter {
                 "Content-Type": "application/json",
             },
             body: JSON.stringify({
-                model: "tts-1",
+                model: "tts-1-hd",
                 input: text,
-                voice: "nova",
+                voice: process.env.OPENAI_TTS_VOICE || "onyx",
                 response_format: "pcm",
             }),
         });

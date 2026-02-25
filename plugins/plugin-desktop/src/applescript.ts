@@ -57,6 +57,17 @@ export async function getFrontmostApp(): Promise<{ app: string; windowTitle: str
             `tell application "System Events"
                 set frontApp to first application process whose frontmost is true
                 set appName to name of frontApp
+                -- Resolve real name for Electron-based apps (process name is "Electron" instead of the app name)
+                try
+                    set appFile to application file of frontApp
+                    set realName to name of appFile
+                    if realName ends with ".app" then
+                        set realName to text 1 thru -5 of realName
+                    end if
+                    if realName is not "" and realName is not "Electron" then
+                        set appName to realName
+                    end if
+                end try
                 set winTitle to ""
                 try
                     set winTitle to name of front window of frontApp
@@ -101,12 +112,25 @@ export interface WindowInfo {
 
 export async function listWindows(): Promise<WindowInfo[]> {
     // Get list of running apps with their windows
+    // Uses "application file" to resolve real names for Electron-based apps
+    // (e.g., "Electron" → "Visual Studio Code", "Slack", "Discord", etc.)
     const script = `
 tell application "System Events"
     set appList to ""
     set procs to every process whose background only is false
     repeat with p in procs
         set appName to name of p
+        -- Resolve real app name from .app bundle (fixes Electron, helper processes, etc.)
+        try
+            set appFile to application file of p
+            set realName to name of appFile
+            if realName ends with ".app" then
+                set realName to text 1 thru -5 of realName
+            end if
+            if realName is not "" then
+                set appName to realName
+            end if
+        end try
         set isFront to frontmost of p
         set winNames to ""
         try

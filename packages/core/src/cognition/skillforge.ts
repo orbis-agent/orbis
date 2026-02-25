@@ -70,6 +70,15 @@ export class SkillForge {
     }
 
     /**
+     * Forge a tool from a detected need (called by ToolNeedDetector).
+     * Bypasses the explicit-request check in shouldForge().
+     */
+    async forgeFromNeed(userId: string, description: string): Promise<ForgedSkill | null> {
+        if (!this.config.enablePlanning) return null;
+        return this.forge(userId, description);
+    }
+
+    /**
      * Generate a tool implementation for a given description.
      * Returns null if generation fails or the script is unsafe.
      */

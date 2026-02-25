@@ -80,11 +80,6 @@ export function useVision(
     }, [jpegQuality]);
 
     const enable = useCallback(async () => {
-        if (!sessionId) {
-            setError("No active session");
-            return;
-        }
-
         setState("requesting");
         setError(null);
 
@@ -127,7 +122,7 @@ export function useVision(
             setError("Camera access denied");
             setState("error");
         }
-    }, [sessionId, captureAndSend, frameInterval]);
+    }, [captureAndSend, frameInterval]);
 
     const disable = useCallback(() => {
         // Stop camera tracks

@@ -29,6 +29,16 @@ export interface PendingApproval {
     riskLevel: string;
 }
 
+export interface PushNotification {
+    id: string;
+    category: string;
+    type: string;
+    title: string;
+    body: string;
+    severity: "info" | "success" | "warning" | "critical";
+    createdAt: string;
+}
+
 interface UseAgentReturn {
     sessionId: string | null;
     messages: Message[];
@@ -39,6 +49,8 @@ interface UseAgentReturn {
     pendingApproval: PendingApproval | null;
     respondToApproval: (approvalId: string, approved: boolean) => void;
     sendVisionFrame: (base64: string) => void;
+    notifications: PushNotification[];
+    dismissNotification: (id: string) => void;
 }
 
 export function useAgent(): UseAgentReturn {
@@ -46,9 +58,12 @@ export function useAgent(): UseAgentReturn {
     const [messages, setMessages] = useState<Message[]>([]);
     const [isLoading, setIsLoading] = useState(false);
     const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
+    const [notifications, setNotifications] = useState<PushNotification[]>([]);
     const sessionIdRef = useRef<string | null>(null);
     const wsRef = useRef<WebSocket | null>(null);
     const wsReady = useRef(false);
+    const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const reconnectDelay = useRef(1000);
     // Accumulate tool events for the current response cycle
     const pendingToolEvents = useRef<ToolEvent[]>([]);
     // Accumulate streamed text
@@ -73,6 +88,10 @@ export function useAgent(): UseAgentReturn {
     // Connect WebSocket to session
     const connectWs = useCallback((sid: string) => {
         // Close existing connection
+        if (reconnectTimer.current) {
+            clearTimeout(reconnectTimer.current);
+            reconnectTimer.current = null;
+        }
         if (wsRef.current) {
             wsRef.current.close();
             wsRef.current = null;
@@ -88,6 +107,8 @@ export function useAgent(): UseAgentReturn {
             wsRef.current = ws;
 
             ws.onopen = () => {
+                // Reset reconnect backoff on successful connect
+                reconnectDelay.current = 1000;
                 // Authenticate with access token
                 const token = getAccessToken();
                 if (token) {
@@ -213,6 +234,53 @@ export function useAgent(): UseAgentReturn {
                         return;
                     }
 
+                    // ─── Push Notifications ───
+                    if (msg.type === "notification.created") {
+                        const n = msg.notification;
+                        if (n) {
+                            setNotifications(prev => [{
+                                id: n.id,
+                                category: n.category,
+                                type: n.type,
+                                title: n.title,
+                                body: n.body,
+                                severity: n.severity,
+                                createdAt: n.createdAt,
+                            }, ...prev].slice(0, 20)); // Keep max 20
+
+                            // Also inject as chat message so TTS speaks it when voice is active
+                            setMessages(prev => [...prev, {
+                                role: "assistant",
+                                content: `${n.title}: ${n.body}`,
+                                timestamp: new Date(),
+                            }]);
+                        }
+                        return;
+                    }
+
+                    // ─── Proactive suggestions → inject as chat message ───
+                    if (msg.type === "proactive.suggestions") {
+                        const suggestions = msg.suggestions as Array<{ title: string; body: string }>;
+                        if (suggestions?.length > 0) {
+                            const text = suggestions
+                                .map((s: { title: string; body: string }) => `**${s.title}**: ${s.body}`)
+                                .join("\n\n");
+                            setMessages(prev => [...prev, {
+                                role: "assistant",
+                                content: text,
+                                timestamp: new Date(),
+                            }]);
+                        }
+                        return;
+                    }
+
+                    // ─── Proactive reminders → inject as chat message ───
+                    if (msg.type === "proactive.appointment_reminder" || msg.type === "proactive.invoice_overdue") {
+                        // These are also sent as notification.created, so we just need
+                        // to handle the case where the user has the chat open
+                        return;
+                    }
+
                     // Track tool events for the current response cycle
                     if (msg.type === "tool.started") {
                         pendingToolEvents.current.push({
@@ -237,8 +305,18 @@ export function useAgent(): UseAgentReturn {
                 wsReady.current = false;
             };
 
-            ws.onclose = () => {
+            ws.onclose = (event) => {
                 wsReady.current = false;
+                // Auto-reconnect unless intentionally closed (code 1000)
+                if (event.code !== 1000 && sessionIdRef.current) {
+                    const delay = Math.min(reconnectDelay.current, 30_000);
+                    reconnectTimer.current = setTimeout(() => {
+                        if (sessionIdRef.current) {
+                            connectWs(sessionIdRef.current);
+                        }
+                    }, delay);
+                    reconnectDelay.current = Math.min(delay * 2, 30_000);
+                }
             };
         } catch {
             console.warn("[WS] Failed to create WebSocket connection");
@@ -298,8 +376,11 @@ export function useAgent(): UseAgentReturn {
         }
 
         return () => {
+            if (reconnectTimer.current) {
+                clearTimeout(reconnectTimer.current);
+            }
             if (wsRef.current) {
-                wsRef.current.close();
+                wsRef.current.close(1000, "unmount");
                 wsRef.current = null;
             }
         };
@@ -387,6 +468,13 @@ export function useAgent(): UseAgentReturn {
         }
     }, []);
 
+    // Dismiss a push notification
+    const dismissNotification = useCallback((id: string) => {
+        setNotifications(prev => prev.filter(n => n.id !== id));
+        // Mark as read on the server (fire and forget)
+        apiFetch(`/api/notifications/${id}/read`, { method: "POST" }).catch(() => {});
+    }, []);
+
     // Respond to a tool approval request
     const respondToApproval = useCallback((approvalId: string, approved: boolean) => {
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -404,5 +492,6 @@ export function useAgent(): UseAgentReturn {
         switchSession, createNewSession,
         pendingApproval, respondToApproval,
         sendVisionFrame,
+        notifications, dismissNotification,
     };
 }

@@ -45,7 +45,7 @@ export function MessageBubble({ role, content, toolEvents, userName, isStreaming
                 borderRadius: "50%",
                 background: isUser
                     ? "#1f6feb"
-                    : "linear-gradient(135deg, #58a6ff, #7c3aed)",
+                    : "linear-gradient(135deg, #00e5cc, #7c3aed)",
                 flexShrink: 0,
                 display: "flex",
                 alignItems: "center",
@@ -94,7 +94,7 @@ export function MessageBubble({ role, content, toolEvents, userName, isStreaming
                                     display: "inline-block",
                                     width: 8,
                                     height: 16,
-                                    background: "#58a6ff",
+                                    background: "#00e5cc",
                                     borderRadius: 1,
                                     marginLeft: 2,
                                     verticalAlign: "text-bottom",

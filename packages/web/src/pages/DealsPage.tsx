@@ -20,7 +20,7 @@ const STAGES = ["lead", "qualified", "proposal", "negotiation", "won", "lost"];
 
 const STAGE_COLORS: Record<string, string> = {
     lead: "#8b949e",
-    qualified: "#58a6ff",
+    qualified: "#00e5cc",
     proposal: "#d2a8ff",
     negotiation: "#f0883e",
     won: "#3fb950",
