@@ -39,6 +39,7 @@ const OPTIONAL_FEATURES: OptionalFeature[] = [
     { name: "email", envVar: "SMTP_HOST", label: "Email (SMTP)" },
     { name: "search", envVar: "TAVILY_API_KEY", label: "Web search (Tavily)" },
     { name: "browser", envVar: "BROWSERLESS_TOKEN", label: "Browser automation" },
+    { name: "browserCDP", envVar: "BROWSER_MODE", label: "Browser CDP mode (attach to Chrome)" },
     { name: "thinking", envVar: "COGNITION_THINKING", label: "Chain-of-thought reasoning" },
     { name: "reflection", envVar: "COGNITION_REFLECTION", label: "Reflective memory" },
     { name: "evaluation", envVar: "COGNITION_EVALUATION", label: "Self-evaluation" },
@@ -197,6 +198,16 @@ export function validateEnv(): void {
             variable: "EMAIL_ENCRYPTION_KEY",
             severity: "warn",
             message: "Neither EMAIL_ENCRYPTION_KEY nor JWT_SECRET set. Email encryption unavailable.",
+        });
+    }
+
+    // ── 7. Browser CDP ────────────────────────────────────
+
+    if (env.BROWSER_MODE === "cdp" && !env.BROWSER_CDP_URL) {
+        issues.push({
+            variable: "BROWSER_CDP_URL",
+            severity: "error",
+            message: "Required when BROWSER_MODE=cdp. Start Chrome with --remote-debugging-port=9222",
         });
     }
 

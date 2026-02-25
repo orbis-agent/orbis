@@ -19,9 +19,13 @@ import { mkdir } from "node:fs/promises";
 const CORE_API_URL = process.env.CORE_API_URL || "http://localhost:3000";
 const VOICE_SERVER_URL = process.env.VOICE_SERVER_URL || "http://localhost:3001";
 const AUTH_DIR = process.env.WHATSAPP_AUTH_DIR || "./whatsapp-auth";
+const SERVICE_TOKEN = process.env.ORBIS_SERVICE_TOKEN || process.env.JWT_SECRET || "";
 
 // Session tracking: remoteJid → sessionId
 const sessions = new Map<string, string>();
+
+// Pending approval tracking: jid → approvalId (for text-based approval responses)
+const pendingApprovalsByJid = new Map<string, string>();
 
 // ─── Core API Helpers ───────────────────────────────────
 
@@ -68,6 +72,33 @@ function splitMessage(text: string, maxLength: number = 4096): string[] {
         remaining = remaining.substring(splitIndex).trimStart();
     }
     return chunks;
+}
+
+// ─── Approval Helpers ───────────────────────────────────
+
+interface PendingApprovalInfo {
+    id: string;
+    toolName: string;
+    riskLevel: string;
+}
+
+async function fetchPendingApprovals(userId: string): Promise<PendingApprovalInfo[]> {
+    try {
+        const res = await fetch(
+            `${CORE_API_URL}/api/internal/approvals/pending?userId=${encodeURIComponent(userId)}`,
+            { headers: { "X-Service-Token": SERVICE_TOKEN } },
+        );
+        if (!res.ok) return [];
+        return (await res.json()) as PendingApprovalInfo[];
+    } catch { return []; }
+}
+
+async function respondToApproval(approvalId: string, approved: boolean): Promise<void> {
+    await fetch(`${CORE_API_URL}/api/internal/approvals/${approvalId}/respond`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Service-Token": SERVICE_TOKEN },
+        body: JSON.stringify({ approved }),
+    });
 }
 
 // ─── WhatsApp Connection ────────────────────────────────
@@ -133,13 +164,62 @@ async function startWhatsApp(): Promise<void> {
                 || msg.message?.extendedTextMessage?.text;
 
             if (textContent) {
+                // Check for approval responses (reply "1" to approve, "2" to deny)
+                const pendingApprovalId = pendingApprovalsByJid.get(jid);
+                if (pendingApprovalId && (textContent === "1" || textContent === "2")) {
+                    const approved = textContent === "1";
+                    pendingApprovalsByJid.delete(jid);
+                    try {
+                        await respondToApproval(pendingApprovalId, approved);
+                        await sock.sendMessage(jid, {
+                            text: approved
+                                ? "Tool approved. Continuing..."
+                                : "Tool denied. Action was blocked.",
+                        });
+                    } catch {
+                        await sock.sendMessage(jid, { text: "Error — approval may have expired." });
+                    }
+                    continue;
+                }
+
                 try {
                     // Show typing indicator
                     await sock.presenceSubscribe(jid);
                     await sock.sendPresenceUpdate("composing", jid);
 
                     const sessionId = await getOrCreateSession(jid);
-                    const response = await sendToAgent(sessionId, userId, textContent);
+
+                    // Start agent processing (may block on tool approval)
+                    const messagePromise = sendToAgent(sessionId, userId, textContent);
+
+                    // Poll for approvals while waiting
+                    const shownApprovals = new Set<string>();
+                    let polling = true;
+
+                    const pollLoop = (async () => {
+                        while (polling) {
+                            await new Promise(r => setTimeout(r, 2000));
+                            if (!polling) break;
+                            const approvals = await fetchPendingApprovals(userId);
+                            for (const a of approvals) {
+                                if (shownApprovals.has(a.id)) continue;
+                                shownApprovals.add(a.id);
+                                pendingApprovalsByJid.set(jid, a.id);
+                                await sock.sendMessage(jid, {
+                                    text: `Action approval required (${a.riskLevel} risk)\n` +
+                                        `Tool: ${a.toolName}\n\n` +
+                                        `Reply *1* to Approve\n` +
+                                        `Reply *2* to Deny\n\n` +
+                                        `Auto-deny in 60 seconds.`,
+                                });
+                            }
+                        }
+                    })();
+
+                    const response = await messagePromise;
+                    polling = false;
+                    await pollLoop.catch(() => {});
+                    pendingApprovalsByJid.delete(jid);
 
                     await sock.sendPresenceUpdate("paused", jid);
 

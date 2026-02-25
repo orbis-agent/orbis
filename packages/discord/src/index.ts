@@ -11,10 +11,14 @@
  * Uses discord.js v14 for type-safe Discord API interaction.
  */
 
-import { Client, GatewayIntentBits, Events, REST, Routes, SlashCommandBuilder } from "discord.js";
+import {
+    Client, GatewayIntentBits, Events, REST, Routes, SlashCommandBuilder,
+    ActionRowBuilder, ButtonBuilder, ButtonStyle,
+} from "discord.js";
 import type { Message, Interaction } from "discord.js";
 
 const CORE_API_URL = process.env.CORE_API_URL || "http://localhost:3000";
+const SERVICE_TOKEN = process.env.ORBIS_SERVICE_TOKEN || process.env.JWT_SECRET || "";
 
 // ─── Load config: try core API first, fall back to env vars ─
 
@@ -137,6 +141,33 @@ function splitMessage(text: string, maxLength: number = 2000): string[] {
     return chunks;
 }
 
+// ─── Approval Helpers ────────────────────────────────────
+
+interface PendingApprovalInfo {
+    id: string;
+    toolName: string;
+    riskLevel: string;
+}
+
+async function fetchPendingApprovals(userId: string): Promise<PendingApprovalInfo[]> {
+    try {
+        const res = await fetch(
+            `${CORE_API_URL}/api/internal/approvals/pending?userId=${encodeURIComponent(userId)}`,
+            { headers: { "X-Service-Token": SERVICE_TOKEN } },
+        );
+        if (!res.ok) return [];
+        return (await res.json()) as PendingApprovalInfo[];
+    } catch { return []; }
+}
+
+async function respondToApproval(approvalId: string, approved: boolean): Promise<void> {
+    await fetch(`${CORE_API_URL}/api/internal/approvals/${approvalId}/respond`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Service-Token": SERVICE_TOKEN },
+        body: JSON.stringify({ approved }),
+    });
+}
+
 // ─── Message Handler ────────────────────────────────────
 
 client.on(Events.MessageCreate, async (message: Message) => {
@@ -163,7 +194,44 @@ client.on(Events.MessageCreate, async (message: Message) => {
     try {
         if ("sendTyping" in message.channel) await (message.channel as any).sendTyping();
         const sessionId = await getOrCreateSession(contextId, userId);
-        const response = await sendToAgent(sessionId, userId, content);
+
+        // Start agent processing (may block on tool approval)
+        const agentUserId = `dc_${userId}`;
+        const messagePromise = sendToAgent(sessionId, userId, content);
+
+        // Poll for approvals while waiting
+        const shownApprovals = new Set<string>();
+        let polling = true;
+
+        const pollLoop = (async () => {
+            while (polling) {
+                await new Promise(r => setTimeout(r, 2000));
+                if (!polling) break;
+                const approvals = await fetchPendingApprovals(agentUserId);
+                for (const a of approvals) {
+                    if (shownApprovals.has(a.id)) continue;
+                    shownApprovals.add(a.id);
+                    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+                        new ButtonBuilder()
+                            .setCustomId(`approve_${a.id}`)
+                            .setLabel("Approve")
+                            .setStyle(ButtonStyle.Success),
+                        new ButtonBuilder()
+                            .setCustomId(`deny_${a.id}`)
+                            .setLabel("Deny")
+                            .setStyle(ButtonStyle.Danger),
+                    );
+                    await message.reply({
+                        content: `**Action approval required** (${a.riskLevel} risk)\nTool: \`${a.toolName}\`\nAuto-deny in 60 seconds.`,
+                        components: [row],
+                    });
+                }
+            }
+        })();
+
+        const response = await messagePromise;
+        polling = false;
+        await pollLoop.catch(() => {});
 
         const chunks = splitMessage(response);
         for (const chunk of chunks) {
@@ -178,6 +246,30 @@ client.on(Events.MessageCreate, async (message: Message) => {
 // ─── Slash Command Handler ──────────────────────────────
 
 client.on(Events.InteractionCreate, async (interaction: Interaction) => {
+    // Handle approval button clicks
+    if (interaction.isButton()) {
+        const match = interaction.customId.match(/^(approve|deny)_(.+)$/);
+        if (match) {
+            const approved = match[1] === "approve";
+            const approvalId = match[2];
+            try {
+                await respondToApproval(approvalId, approved);
+                await interaction.update({
+                    content: approved
+                        ? "Tool approved. Continuing execution..."
+                        : "Tool denied. Action was blocked.",
+                    components: [],
+                });
+            } catch {
+                await interaction.reply({
+                    content: "Error — approval may have expired.",
+                    ephemeral: true,
+                });
+            }
+            return;
+        }
+    }
+
     if (!interaction.isChatInputCommand()) return;
 
     const userId = interaction.user.id;

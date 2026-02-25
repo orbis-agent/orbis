@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
+    "@modelcontextprotocol/sdk": "^1.27.1",
     "@orbis/shared": "*",
     "@types/multer": "^2.0.0",
     "@types/pdf-parse": "^1.1.5",

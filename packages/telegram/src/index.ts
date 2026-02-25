@@ -10,10 +10,11 @@
  * Uses grammY framework for clean, type-safe bot development.
  */
 
-import { Bot, Context, session } from "grammy";
+import { Bot, Context, session, InlineKeyboard } from "grammy";
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const CORE_API_URL = process.env.CORE_API_URL || "http://localhost:3000";
+const SERVICE_TOKEN = process.env.ORBIS_SERVICE_TOKEN || process.env.JWT_SECRET || "";
 
 if (!BOT_TOKEN) {
     console.error("[TELEGRAM] TELEGRAM_BOT_TOKEN not set");
@@ -108,11 +109,42 @@ bot.on("message:text", async (ctx) => {
     await ctx.replyWithChatAction("typing");
 
     try {
-        const res = await fetch(`${CORE_API_URL}/api/sessions/${sessionId}/messages`, {
+        // Start message processing (may block if tool needs approval)
+        const messagePromise = fetch(`${CORE_API_URL}/api/sessions/${sessionId}/messages`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ userId, content: text }),
         });
+
+        // Poll for pending approvals while waiting for response
+        const shownApprovals = new Set<string>();
+        let polling = true;
+
+        const pollLoop = (async () => {
+            while (polling) {
+                await new Promise(r => setTimeout(r, 2000));
+                if (!polling) break;
+                const approvals = await fetchPendingApprovals(userId);
+                for (const a of approvals) {
+                    if (shownApprovals.has(a.id)) continue;
+                    shownApprovals.add(a.id);
+                    const keyboard = new InlineKeyboard()
+                        .text("Approve", `approve_${a.id}`)
+                        .text("Deny", `deny_${a.id}`);
+                    await ctx.reply(
+                        `Action approval required (${a.riskLevel} risk)\n` +
+                        `Tool: ${a.toolName}\n` +
+                        `Auto-deny in 60 seconds.`,
+                        { reply_markup: keyboard },
+                    );
+                }
+            }
+        })();
+
+        const res = await messagePromise;
+        polling = false;
+        await pollLoop.catch(() => {});
+
         const data: any = await res.json();
 
         // Split long messages (Telegram limit: 4096 chars)
@@ -212,6 +244,55 @@ bot.on("message:voice", async (ctx) => {
     } catch (err) {
         console.error("[TELEGRAM] Voice error:", (err as Error).message);
         await ctx.reply("An error occurred processing your voice message. Please try again or type your message.");
+    }
+});
+
+// ─── Approval Helpers ───────────────────────────────────
+
+interface PendingApprovalInfo {
+    id: string;
+    toolName: string;
+    toolArgs: Record<string, unknown>;
+    riskLevel: string;
+}
+
+async function fetchPendingApprovals(userId: string): Promise<PendingApprovalInfo[]> {
+    try {
+        const res = await fetch(
+            `${CORE_API_URL}/api/internal/approvals/pending?userId=${encodeURIComponent(userId)}`,
+            { headers: { "X-Service-Token": SERVICE_TOKEN } },
+        );
+        if (!res.ok) return [];
+        return (await res.json()) as PendingApprovalInfo[];
+    } catch { return []; }
+}
+
+async function respondToApproval(approvalId: string, approved: boolean): Promise<void> {
+    await fetch(`${CORE_API_URL}/api/internal/approvals/${approvalId}/respond`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Service-Token": SERVICE_TOKEN },
+        body: JSON.stringify({ approved }),
+    });
+}
+
+// Approval callback handler — inline keyboard buttons
+bot.callbackQuery(/^(approve|deny)_(.+)$/, async (ctx) => {
+    const match = ctx.callbackQuery.data?.match(/^(approve|deny)_(.+)$/);
+    if (!match) return;
+
+    const approved = match[1] === "approve";
+    const approvalId = match[2];
+
+    try {
+        await respondToApproval(approvalId, approved);
+        await ctx.editMessageText(
+            approved
+                ? "Tool approved. Continuing execution..."
+                : "Tool denied. Action was blocked.",
+        );
+        await ctx.answerCallbackQuery(approved ? "Approved" : "Denied");
+    } catch {
+        await ctx.answerCallbackQuery("Error — approval may have expired");
     }
 });
 

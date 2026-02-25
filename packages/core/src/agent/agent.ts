@@ -185,7 +185,6 @@ const DESKTOP_VERIFY_TOOLS = new Set(["desktop_read_screen", "desktop_list_windo
 const DESKTOP_ALL_TOOLS = new Set([...DESKTOP_ACTION_TOOLS, ...DESKTOP_VERIFY_TOOLS, "desktop_screenshot", "desktop_run_applescript"]);
 
 export class OrbisAgent {
-    private security = new SecurityGate();
     private loadedSkills = new Map<string, Map<string, string>>(); // sessionId → Map<slug, instructions>
     private promptComposer: PromptComposer;
     private scriptRunner = new SkillScriptRunner(getSkillsDirectory());
@@ -214,6 +213,7 @@ export class OrbisAgent {
         private knowledgeBase?: KnowledgeBaseManager,
         proofEngine?: ExecutionProofEngine,
         ledger?: DecisionLedger,
+        private security: SecurityGate = new SecurityGate(),
     ) {
         this.cognitionConfig = loadCognitionConfig();
         this.reflectionEngine = new ReflectionEngine(provider, memory, this.cognitionConfig);
@@ -975,10 +975,16 @@ export class OrbisAgent {
             try {
                 emit({ type: "tool.started", sessionId, toolName });
 
-                // Security check
+                // Security check (adaptive or base)
                 const toolDef = this.plugins.getTool(toolName);
                 if (toolDef) {
-                    const check = await this.security.checkTool(toolDef, toolArgs);
+                    let check: { allowed: boolean; reason?: string; autoApproved?: boolean };
+                    if ("recordUserDecision" in this.security) {
+                        // AdaptiveSecurityGate — pass trust context
+                        check = await (this.security as any).checkTool(toolDef, toolArgs, userId, sessionId, ledgerId);
+                    } else {
+                        check = await this.security.checkTool(toolDef, toolArgs);
+                    }
 
                     // Decision Ledger: record security check
                     if (ledgerId && this.ledger) {

@@ -75,6 +75,11 @@ export class AdaptiveSecurityGate {
         return this.enabled;
     }
 
+    /** Delegate approval callback to the base SecurityGate */
+    onApprovalRequired(cb: (toolName: string, args: Record<string, unknown>) => Promise<boolean>): void {
+        this.baseGate.onApprovalRequired(cb);
+    }
+
     /**
      * Check if a tool execution should proceed, using adaptive trust scoring.
      * Falls back to base SecurityGate if adaptive security is disabled.

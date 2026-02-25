@@ -48,6 +48,7 @@ interface UseAgentReturn {
     switchSession: (id: string) => Promise<void>;
     createNewSession: () => Promise<string | null>;
     pendingApproval: PendingApproval | null;
+    approvalError: string | null;
     respondToApproval: (approvalId: string, approved: boolean) => void;
     sendVisionFrame: (base64: string) => void;
     notifications: PushNotification[];
@@ -60,6 +61,7 @@ export function useAgent(): UseAgentReturn {
     const [messages, setMessages] = useState<Message[]>([]);
     const [isLoading, setIsLoading] = useState(false);
     const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
+    const [approvalError, setApprovalError] = useState<string | null>(null);
     const [notifications, setNotifications] = useState<PushNotification[]>([]);
     const [orbSignals, setOrbSignals] = useState<OrbSignal[]>([]);
     const sessionIdRef = useRef<string | null>(null);
@@ -159,15 +161,11 @@ export function useAgent(): UseAgentReturn {
                     }
 
                     // ─── Streaming: end ───
+                    // Note: we do NOT set isStreaming=false here. The "response"
+                    // message arrives right after with the clean finalResponse
+                    // (stripped of intermediate tool narration). TTS should only
+                    // fire on that clean content, not on the accumulated stream.
                     if (msg.type === "stream.end") {
-                        setMessages(prev => {
-                            const updated = [...prev];
-                            const last = updated[updated.length - 1];
-                            if (last && last.role === "assistant" && last.isStreaming) {
-                                updated[updated.length - 1] = { ...last, isStreaming: false };
-                            }
-                            return updated;
-                        });
                         return;
                     }
 
@@ -502,14 +500,18 @@ export function useAgent(): UseAgentReturn {
                 approvalId,
                 approved,
             }));
+            setPendingApproval(null);
+            setApprovalError(null);
+        } else {
+            setApprovalError("Connection lost. The action will be automatically denied.");
+            setTimeout(() => { setPendingApproval(null); setApprovalError(null); }, 5000);
         }
-        setPendingApproval(null);
     }, []);
 
     return {
         sessionId, messages, isLoading, sendMessage,
         switchSession, createNewSession,
-        pendingApproval, respondToApproval,
+        pendingApproval, approvalError, respondToApproval,
         sendVisionFrame,
         notifications, dismissNotification,
         orbSignals,

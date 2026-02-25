@@ -15,6 +15,7 @@ import pkg from "@slack/bolt";
 const { App } = pkg;
 
 const CORE_API_URL = process.env.CORE_API_URL || "http://localhost:3000";
+const SERVICE_TOKEN = process.env.ORBIS_SERVICE_TOKEN || process.env.JWT_SECRET || "";
 
 // ─── Load config: try core API first, fall back to env vars ─
 
@@ -108,6 +109,56 @@ function splitMessage(text: string, maxLength: number = 3000): string[] {
     return chunks;
 }
 
+// ─── Approval Helpers ───────────────────────────────────
+
+interface PendingApprovalInfo {
+    id: string;
+    toolName: string;
+    riskLevel: string;
+}
+
+async function fetchPendingApprovals(userId: string): Promise<PendingApprovalInfo[]> {
+    try {
+        const res = await fetch(
+            `${CORE_API_URL}/api/internal/approvals/pending?userId=${encodeURIComponent(userId)}`,
+            { headers: { "X-Service-Token": SERVICE_TOKEN } },
+        );
+        if (!res.ok) return [];
+        return (await res.json()) as PendingApprovalInfo[];
+    } catch { return []; }
+}
+
+async function respondToApproval(approvalId: string, approved: boolean): Promise<void> {
+    await fetch(`${CORE_API_URL}/api/internal/approvals/${approvalId}/respond`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Service-Token": SERVICE_TOKEN },
+        body: JSON.stringify({ approved }),
+    });
+}
+
+// Approval button action handlers
+app.action(/^approve_/, async ({ action, ack, respond }) => {
+    await ack();
+    const approvalId = (action as any).action_id.replace("approve_", "");
+    try {
+        await respondToApproval(approvalId, true);
+        await respond({ text: "Tool approved. Continuing execution...", replace_original: true });
+    } catch {
+        await respond({ text: "Error — approval may have expired.", replace_original: false });
+    }
+});
+
+app.action(/^deny_/, async ({ action, ack, respond }) => {
+    await ack();
+    const approvalId = (action as any).action_id.replace("deny_", "");
+    try {
+        await respondToApproval(approvalId, false);
+        await respond({ text: "Tool denied. Action was blocked.", replace_original: true });
+    } catch {
+        await respond({ text: "Error — approval may have expired.", replace_original: false });
+    }
+});
+
 // ─── Message Handler (DMs + Mentions) ───────────────────
 
 app.event("message", async ({ event, say }) => {
@@ -126,7 +177,60 @@ app.event("message", async ({ event, say }) => {
 
     try {
         const sessionId = await getOrCreateSession(contextId, userId);
-        const response = await sendToAgent(sessionId, userId, text);
+        const agentUserId = `sl_${userId}`;
+
+        // Start agent processing (may block on tool approval)
+        const messagePromise = sendToAgent(sessionId, userId, text);
+
+        // Poll for approvals while waiting
+        const shownApprovals = new Set<string>();
+        let polling = true;
+
+        const pollLoop = (async () => {
+            while (polling) {
+                await new Promise(r => setTimeout(r, 2000));
+                if (!polling) break;
+                const approvals = await fetchPendingApprovals(agentUserId);
+                for (const a of approvals) {
+                    if (shownApprovals.has(a.id)) continue;
+                    shownApprovals.add(a.id);
+                    await say({
+                        thread_ts: threadTs,
+                        text: `Action approval required (${a.riskLevel} risk): ${a.toolName}`,
+                        blocks: [
+                            {
+                                type: "section",
+                                text: {
+                                    type: "mrkdwn",
+                                    text: `*Action approval required* (${a.riskLevel} risk)\nTool: \`${a.toolName}\`\nAuto-deny in 60 seconds.`,
+                                },
+                            },
+                            {
+                                type: "actions",
+                                elements: [
+                                    {
+                                        type: "button",
+                                        text: { type: "plain_text", text: "Approve" },
+                                        style: "primary",
+                                        action_id: `approve_${a.id}`,
+                                    },
+                                    {
+                                        type: "button",
+                                        text: { type: "plain_text", text: "Deny" },
+                                        style: "danger",
+                                        action_id: `deny_${a.id}`,
+                                    },
+                                ],
+                            },
+                        ],
+                    });
+                }
+            }
+        })();
+
+        const response = await messagePromise;
+        polling = false;
+        await pollLoop.catch(() => {});
 
         const chunks = splitMessage(response);
         for (const chunk of chunks) {

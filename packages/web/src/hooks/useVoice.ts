@@ -1,10 +1,9 @@
 /**
- * useVoice — Browser-native voice interaction using Web Speech API.
+ * useVoice — Voice interaction with server TTS upgrade.
  *
  * STT: SpeechRecognition (Chrome, Edge, Safari)
- * TTS: speechSynthesis (all modern browsers)
+ * TTS: Server-side (ElevenLabs/OpenAI) with browser fallback
  *
- * No voice server needed — uses the existing agent WebSocket for text.
  * Flow: User speaks → STT → sendMessage(text) → agent responds → TTS speaks response
  *
  * Anti-feedback: Recognition is fully aborted during TTS playback and a
@@ -12,6 +11,7 @@
  */
 
 import { useState, useRef, useCallback, useEffect } from "react";
+import { apiFetch, getAccessToken } from "../auth/api.js";
 import type { Message } from "./useAgent.js";
 
 type VoiceState = "idle" | "listening" | "processing" | "speaking";
@@ -42,6 +42,23 @@ const SpeechRecognitionAPI =
 /** Cooldown (ms) after TTS ends before restarting the mic */
 const POST_TTS_COOLDOWN = 600;
 
+/** Clean markdown/formatting from text before speaking */
+function cleanTextForTTS(text: string): string {
+    return text
+        .replace(/\*\*(.+?)\*\*/g, "$1")
+        .replace(/\*(.+?)\*/g, "$1")
+        .replace(/`(.+?)`/g, "$1")
+        .replace(/#{1,6}\s/g, "")
+        .replace(/\[(.+?)\]\(.+?\)/g, "$1")
+        .replace(/```[\s\S]*?```/g, "")        // code blocks
+        .replace(/\|.*\|/g, "")                 // markdown tables
+        .replace(/^[-*]\s+/gm, "")              // list bullets
+        .replace(/\n{2,}/g, ". ")
+        .replace(/\n/g, " ")
+        .replace(/\s{2,}/g, " ")
+        .trim();
+}
+
 export function useVoice(
     sessionId: string | null,
     sendMessage?: (text: string) => void,
@@ -56,6 +73,10 @@ export function useVoice(
     const stateRef = useRef<VoiceState>("idle");
     const lastSpokenIndexRef = useRef(-1);
     const sendMessageRef = useRef(sendMessage);
+    /** Current audio element for server TTS (for interrupts) */
+    const audioRef = useRef<HTMLAudioElement | null>(null);
+    /** Whether server TTS is available (checked once on mount) */
+    const serverTTSRef = useRef<boolean | null>(null);
 
     // Helper: set both React state and the ref in sync
     const setVoiceState = useCallback((s: VoiceState) => {
@@ -67,6 +88,13 @@ export function useVoice(
     useEffect(() => {
         sendMessageRef.current = sendMessage;
     }, [sendMessage]);
+
+    // Check if server TTS is available on mount
+    useEffect(() => {
+        apiFetch<{ available: boolean }>("/api/tts/status")
+            .then(r => { serverTTSRef.current = r.available; })
+            .catch(() => { serverTTSRef.current = false; });
+    }, []);
 
     const available = !!SpeechRecognitionAPI && typeof speechSynthesis !== "undefined";
 
@@ -150,37 +178,85 @@ export function useVoice(
         }
     }, [abortRecognition, setVoiceState, voicePrefs?.language]);
 
-    // ── Stop TTS ────────────────────────────────────────────────────────
+    // ── Common: resume listening after TTS ends ─────────────────────────
+    const resumeListening = useCallback(() => {
+        if (activeRef.current) {
+            setTimeout(() => {
+                if (activeRef.current) {
+                    setVoiceState("listening");
+                    startRecognition();
+                } else {
+                    setVoiceState("idle");
+                }
+            }, POST_TTS_COOLDOWN);
+        } else {
+            setVoiceState("idle");
+        }
+    }, [setVoiceState, startRecognition]);
+
+    // ── Stop TTS (both server audio and browser) ────────────────────────
     const stopTTS = useCallback(() => {
+        // Stop server-side audio
+        if (audioRef.current) {
+            audioRef.current.pause();
+            audioRef.current.src = "";
+            audioRef.current = null;
+        }
+        // Stop browser TTS
         if (typeof speechSynthesis !== "undefined") {
             speechSynthesis.cancel();
         }
     }, []);
 
-    // ── Speak text via TTS ──────────────────────────────────────────────
-    const speakText = useCallback((text: string) => {
-        if (typeof speechSynthesis === "undefined" || !text.trim()) return;
+    // ── Speak text via Server TTS (high quality) ────────────────────────
+    const speakServerTTS = useCallback(async (text: string): Promise<boolean> => {
+        try {
+            const response = await fetch("/api/tts", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "Authorization": `Bearer ${getAccessToken() || ""}`,
+                },
+                body: JSON.stringify({
+                    text,
+                    language: voicePrefs?.language || "es-ES",
+                }),
+            });
 
-        // Clean markdown/formatting from text before speaking
-        const clean = text
-            .replace(/\*\*(.+?)\*\*/g, "$1")
-            .replace(/\*(.+?)\*/g, "$1")
-            .replace(/`(.+?)`/g, "$1")
-            .replace(/#{1,6}\s/g, "")
-            .replace(/\[(.+?)\]\(.+?\)/g, "$1")
-            .replace(/\n{2,}/g, ". ")
-            .replace(/\n/g, " ")
-            .trim();
+            if (!response.ok) return false;
 
-        if (!clean) return;
+            const blob = await response.blob();
+            const url = URL.createObjectURL(blob);
+            const audio = new Audio(url);
+            audioRef.current = audio;
 
-        // 1. Set state to speaking BEFORE touching recognition
-        setVoiceState("speaking");
+            // Set playback rate from preferences
+            audio.playbackRate = voicePrefs?.ttsRate ?? 1.0;
 
-        // 2. Abort recognition — discard any buffered/pending results
-        abortRecognition();
+            return new Promise<boolean>((resolve) => {
+                audio.onended = () => {
+                    URL.revokeObjectURL(url);
+                    audioRef.current = null;
+                    resumeListening();
+                    resolve(true);
+                };
+                audio.onerror = () => {
+                    URL.revokeObjectURL(url);
+                    audioRef.current = null;
+                    resolve(false);
+                };
+                audio.play().catch(() => resolve(false));
+            });
+        } catch {
+            return false;
+        }
+    }, [voicePrefs?.language, voicePrefs?.ttsRate, resumeListening]);
 
-        const utterance = new SpeechSynthesisUtterance(clean);
+    // ── Speak text via Browser TTS (fallback) ───────────────────────────
+    const speakBrowserTTS = useCallback((text: string) => {
+        if (typeof speechSynthesis === "undefined") return;
+
+        const utterance = new SpeechSynthesisUtterance(text);
         const lang = voicePrefs?.language || "es-ES";
         utterance.lang = lang;
 
@@ -196,22 +272,7 @@ export function useVoice(
         utterance.rate = voicePrefs?.ttsRate ?? 1.05;
         utterance.pitch = voicePrefs?.ttsPitch ?? 1.0;
 
-        utterance.onend = () => {
-            if (activeRef.current) {
-                // Wait for speaker audio to fully dissipate before re-opening the mic
-                setTimeout(() => {
-                    if (activeRef.current) {
-                        setVoiceState("listening");
-                        startRecognition();
-                    } else {
-                        setVoiceState("idle");
-                    }
-                }, POST_TTS_COOLDOWN);
-            } else {
-                setVoiceState("idle");
-            }
-        };
-
+        utterance.onend = resumeListening;
         utterance.onerror = () => {
             if (activeRef.current) {
                 setTimeout(() => {
@@ -226,7 +287,29 @@ export function useVoice(
         };
 
         speechSynthesis.speak(utterance);
-    }, [abortRecognition, startRecognition, setVoiceState, voicePrefs?.language, voicePrefs?.ttsRate, voicePrefs?.ttsPitch]);
+    }, [resumeListening, startRecognition, setVoiceState, voicePrefs?.language, voicePrefs?.ttsRate, voicePrefs?.ttsPitch]);
+
+    // ── Speak text — tries server first, falls back to browser ──────────
+    const speakText = useCallback(async (text: string) => {
+        const clean = cleanTextForTTS(text);
+        if (!clean) return;
+
+        // 1. Set state to speaking BEFORE touching recognition
+        setVoiceState("speaking");
+
+        // 2. Abort recognition — discard any buffered/pending results
+        abortRecognition();
+
+        // 3. Try server TTS (ElevenLabs / OpenAI) — much better quality
+        if (serverTTSRef.current) {
+            const success = await speakServerTTS(clean);
+            if (success) return; // Server TTS worked, done
+            // Fall through to browser TTS
+        }
+
+        // 4. Browser TTS fallback
+        speakBrowserTTS(clean);
+    }, [abortRecognition, setVoiceState, speakServerTTS, speakBrowserTTS]);
 
     // ── Public: start voice mode ────────────────────────────────────────
     const start = useCallback(() => {

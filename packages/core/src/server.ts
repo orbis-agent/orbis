@@ -50,6 +50,17 @@ import { GeneSplicer } from "./genome/gene-splicer.js";
 import { DecisionLedger } from "./ledger/decision-ledger.js";
 import { AdaptiveSecurityGate } from "./security/adaptive-gate.js";
 import { SecurityGate } from "./security/gate.js";
+import { createTTSRouter } from "./routes/tts.js";
+import { createSetupRouter } from "./routes/setup.js";
+import { ConfigStore } from "./config/config-store.js";
+import { createConfigRouter } from "./routes/config.js";
+import { createAdminRouter } from "./routes/admin.js";
+import { createApprovalsRouter } from "./routes/approvals.js";
+import type { PendingApprovalEntry } from "./routes/approvals.js";
+import { MultiAgentOrchestrator } from "./agent/multi-agent.js";
+import { createMultiAgentRouter } from "./routes/multi-agent.js";
+import { MCPClientManager } from "./mcp/client-manager.js";
+import { createMcpRouter } from "./routes/mcp.js";
 
 const REFRESH_TOKEN_COOKIE = "orbis_rt";
 const REFRESH_TOKEN_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -257,6 +268,10 @@ export async function createServer() {
     app.use(express.json({ limit: "5mb" }));
     app.use(requestLogger);
 
+    // ─── Load API keys from DB before anything reads process.env ──
+    const configStore = new ConfigStore(db);
+    await configStore.initialize();
+
     // Initialize components — use rotator if fallback providers configured
     const hasFallbacks = !!process.env.LLM_FALLBACK_PROVIDERS;
     const provider = hasFallbacks
@@ -291,8 +306,17 @@ export async function createServer() {
         log.info("Adaptive security gate enabled");
     }
 
+    // ─── Plugin Healthcheck ────────────────────────────────
+    const toolCount = plugins.listTools().length;
+    if (toolCount === 0) {
+        log.warn("No tools loaded! Check plugins/ directory and build output.");
+    } else {
+        log.info({ toolCount }, `Plugins loaded: ${toolCount} tools available`);
+    }
+
     const knowledgeBase = new KnowledgeBaseManager(db);
-    const agent = new OrbisAgent(provider, memory, plugins, db, knowledgeBase, proofEngine, ledger);
+    // Cast: agent uses duck-typing ('recordUserDecision' in security) to detect AdaptiveSecurityGate
+    const agent = new OrbisAgent(provider, memory, plugins, db, knowledgeBase, proofEngine, ledger, adaptiveGate as unknown as SecurityGate);
 
     // ─── CRM Routes ────────────────────────────────────
     const crmRouter = createCrmRouter(db);
@@ -309,6 +333,69 @@ export async function createServer() {
         const ledgerRouter = createLedgerRouter(ledger, adaptiveGate);
         app.use("/api/ledger", requireAuth, ledgerRouter);
     }
+
+    // ─── TTS Route (server-side text-to-speech) ───────
+    const ttsRouter = createTTSRouter();
+    app.use("/api/tts", requireAuth, ttsRouter);
+
+    // ─── Setup Status Route ─────────────────────────────
+    const setupRouter = createSetupRouter();
+    app.use("/api/setup", requireAuth, setupRouter);
+
+    // ─── Config Route (API keys management from UI) ──
+    const configRouter = createConfigRouter(configStore);
+    app.use("/api/config", requireAuth, configRouter);
+
+    // ─── Admin Route (terminal, migrations, setup wizard) ──
+    const adminRouter = createAdminRouter(db);
+    app.use("/api/admin", requireAuth, adminRouter);
+
+    // ─── Multi-Agent Orchestrator ─────────────────────
+    const multiAgent = new MultiAgentOrchestrator(
+        (name: ProviderName) => createProvider(name),
+        (process.env.LLM_PROVIDER as ProviderName) || "anthropic",
+    );
+    multiAgent.onEvent((event) => eventBus.emit(event));
+    const multiAgentRouter = createMultiAgentRouter(multiAgent);
+    app.use("/api/multi-agent", requireAuth, multiAgentRouter);
+    log.info("Multi-agent orchestrator enabled");
+
+    // ─── MCP Client Manager ─────────────────────────────
+    const mcpManager = new MCPClientManager(db);
+
+    // Load enabled MCP servers from DB and connect
+    try {
+        const enabledServers = await db.query(
+            "SELECT id, user_id, name, transport, command, args, url, env_encrypted, enabled FROM mcp_servers WHERE enabled = true",
+        );
+        for (const row of enabledServers.rows) {
+            try {
+                await mcpManager.connect({
+                    id: row.id,
+                    userId: row.user_id,
+                    name: row.name,
+                    transport: row.transport,
+                    command: row.command,
+                    args: row.args || [],
+                    url: row.url,
+                    env: row.env_encrypted ? JSON.parse(row.env_encrypted) : undefined,
+                    enabled: row.enabled,
+                });
+                // Register as plugin
+                const plugin = mcpManager.createPluginForServer(row.id);
+                if (plugin) await plugins.register(plugin);
+            } catch (err) {
+                log.warn({ serverId: row.id, err }, "MCP server connection failed at startup");
+            }
+        }
+        log.info({ serverCount: enabledServers.rows.length }, "MCP client manager initialized");
+    } catch {
+        // mcp_servers table may not exist yet (pre-migration)
+        log.info("MCP client manager initialized (no servers table yet)");
+    }
+
+    const mcpRouter = createMcpRouter(mcpManager, plugins, db);
+    app.use("/api/mcp", requireAuth, mcpRouter);
 
     // ─── Agent Protocol A2A (optional) ─────────────────
     if (process.env.AGENT_API_KEY) {
@@ -510,11 +597,49 @@ export async function createServer() {
     const WS_RATE_WINDOW = 60_000;
     const APPROVAL_TIMEOUT = 60_000; // 60 seconds to approve/deny
 
-    // Pending approval requests: approvalId → { resolve, timer }
-    const pendingApprovals = new Map<string, {
-        resolve: (approved: boolean) => void;
-        timer: ReturnType<typeof setTimeout>;
-    }>();
+    // Pending approval requests: approvalId → full metadata (shared with REST route)
+    const pendingApprovals = new Map<string, PendingApprovalEntry>();
+
+    // Register REST approvals route (needs pendingApprovals reference)
+    const approvalsRouter = createApprovalsRouter(pendingApprovals);
+    app.use("/api/approvals", requireAuth, approvalsRouter);
+
+    // Internal approval endpoints — for channel bots (Telegram, Discord, Slack, WhatsApp).
+    // Uses X-Service-Token header instead of JWT for service-to-service auth.
+    const ORBIS_SERVICE_TOKEN = process.env.ORBIS_SERVICE_TOKEN || process.env.JWT_SECRET || "";
+
+    const requireServiceToken: express.RequestHandler = (req, res, next) => {
+        const token = req.headers["x-service-token"] as string | undefined;
+        if (!ORBIS_SERVICE_TOKEN || token !== ORBIS_SERVICE_TOKEN) {
+            res.status(403).json({ error: "Invalid service token" });
+            return;
+        }
+        next();
+    };
+
+    app.get("/api/internal/approvals/pending", requireServiceToken, (req, res) => {
+        const userId = req.query.userId as string;
+        if (!userId) { res.status(400).json({ error: "userId query parameter required" }); return; }
+        const pending = Array.from(pendingApprovals.values())
+            .filter(a => a.userId === userId)
+            .map(a => ({
+                id: a.id, sessionId: a.sessionId, toolName: a.toolName,
+                toolArgs: a.toolArgs, riskLevel: a.riskLevel, createdAt: a.createdAt,
+                expiresAt: a.createdAt + APPROVAL_TIMEOUT,
+            }));
+        res.json(pending);
+    });
+
+    app.post("/api/internal/approvals/:id/respond", requireServiceToken, express.json(), (req, res) => {
+        const approvalId: string = String(req.params.id);
+        const { approved } = req.body;
+        const pending = pendingApprovals.get(approvalId);
+        if (!pending) { res.status(404).json({ error: "Approval not found or expired" }); return; }
+        clearTimeout(pending.timer);
+        pendingApprovals.delete(approvalId);
+        pending.resolve(!!approved);
+        res.json({ approvalId, approved: !!approved });
+    });
 
     wss.on("connection", (ws, req) => {
         const url = new URL(req.url || "/", `http://${req.headers.host}`);
@@ -659,14 +784,30 @@ export async function createServer() {
                         const toolDef = plugins.getTool(toolName);
                         const riskLevel = toolDef?.riskLevel || "high";
 
+                        const approvalRequestedAt = Date.now();
                         return new Promise<boolean>((resolve) => {
                             const timer = setTimeout(() => {
                                 pendingApprovals.delete(approvalId);
                                 resolve(false);
                                 log.warn({ approvalId, toolName, sessionId }, "Tool approval timed out");
+                                // Record timeout as denial in trust system
+                                if (adaptiveGate.isEnabled() && wsUserId) {
+                                    adaptiveGate.recordUserDecision(
+                                        wsUserId, toolName, toolDef?.category || "utility",
+                                        riskLevel as string, false, sessionId, undefined,
+                                        Date.now() - approvalRequestedAt,
+                                    ).catch(err => log.warn({ err }, "Trust recording failed (timeout)"));
+                                }
                             }, APPROVAL_TIMEOUT);
 
                             pendingApprovals.set(approvalId, {
+                                id: approvalId,
+                                userId: wsUserId!,
+                                sessionId,
+                                toolName,
+                                toolArgs,
+                                riskLevel: riskLevel as string,
+                                createdAt: Date.now(),
                                 resolve: (approved: boolean) => {
                                     if (approved) {
                                         // Approve the entire category (all desktop_*, all email_*, etc.)
@@ -678,6 +819,14 @@ export async function createServer() {
                                             wsUserId, sessionId, toolName,
                                             approved, riskLevel,
                                         );
+                                    }
+                                    // Record decision in adaptive trust system
+                                    if (adaptiveGate.isEnabled() && wsUserId) {
+                                        adaptiveGate.recordUserDecision(
+                                            wsUserId, toolName, toolDef?.category || "utility",
+                                            riskLevel as string, approved, sessionId, undefined,
+                                            Date.now() - approvalRequestedAt,
+                                        ).catch(err => log.warn({ err }, "Trust recording failed"));
                                     }
                                     resolve(approved);
                                 }, timer
@@ -966,13 +1115,58 @@ export async function createServer() {
                 return;
             }
 
-            const result = await agent.processMessage(
-                sessionId,
-                req.userId!,
-                content,
-                "api",
-            );
-            res.json({ response: result });
+            // Set up approval handler for REST — tools requiring approval
+            // create entries in pendingApprovals; the REST client polls
+            // GET /api/approvals/pending and responds via POST /api/approvals/:id/respond.
+            const approvedCategories = new Set<string>();
+
+            function getToolCategory(name: string): string {
+                return name.split("_")[0];
+            }
+
+            agent.setApprovalHandler(async (toolName, toolArgs) => {
+                const category = getToolCategory(toolName);
+                if (approvedCategories.has(category)) return true;
+
+                const approvalId = `appr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                const toolDef = plugins.getTool(toolName);
+                const riskLevel = toolDef?.riskLevel || "high";
+
+                return new Promise<boolean>((resolve) => {
+                    const timer = setTimeout(() => {
+                        pendingApprovals.delete(approvalId);
+                        resolve(false);
+                        log.warn({ approvalId, toolName, sessionId }, "REST tool approval timed out");
+                    }, APPROVAL_TIMEOUT);
+
+                    pendingApprovals.set(approvalId, {
+                        id: approvalId,
+                        userId: req.userId!,
+                        sessionId,
+                        toolName,
+                        toolArgs,
+                        riskLevel: riskLevel as string,
+                        createdAt: Date.now(),
+                        resolve: (approved: boolean) => {
+                            if (approved) approvedCategories.add(category);
+                            resolve(approved);
+                        },
+                        timer,
+                    });
+                });
+            });
+
+            try {
+                const result = await agent.processMessage(
+                    sessionId,
+                    req.userId!,
+                    content,
+                    "api",
+                );
+                res.json({ response: result });
+            } finally {
+                agent.clearApprovalHandler();
+            }
         } catch (err) {
             res.status(500).json(safeError(err));
         }
@@ -1639,6 +1833,9 @@ export async function createServer() {
             }
         }
         wss.close();
+
+        // Disconnect MCP servers
+        await mcpManager.disconnectAll().catch(() => {});
 
         // Cleanup plugins
         await plugins.cleanupAll();

@@ -18,6 +18,7 @@ const SettingsPage = lazy(() => import("../pages/SettingsPage.js").then(m => ({ 
 const HelpPage = lazy(() => import("../pages/HelpPage.js").then(m => ({ default: m.HelpPage })));
 const GenomePage = lazy(() => import("../pages/GenomePage.js").then(m => ({ default: m.GenomePage })));
 const LedgerPage = lazy(() => import("../pages/LedgerPage.js").then(m => ({ default: m.LedgerPage })));
+const AdminPage = lazy(() => import("../pages/AdminPage.js").then(m => ({ default: m.AdminPage })));
 
 export function App() {
     const [view, setView] = useState<View>("agent");
@@ -50,6 +51,18 @@ export function App() {
                 onDismiss={agent.dismissNotification}
             />
 
+            {/* Tool Approval Dialog — global overlay, visible from ANY view */}
+            {agent.pendingApproval && (
+                <ToolApproval
+                    approvalId={agent.pendingApproval.approvalId}
+                    toolName={agent.pendingApproval.toolName}
+                    toolArgs={agent.pendingApproval.toolArgs}
+                    riskLevel={agent.pendingApproval.riskLevel}
+                    onRespond={agent.respondToApproval}
+                    error={agent.approvalError}
+                />
+            )}
+
             {/* Sidebar */}
             <Sidebar
                 currentView={view}
@@ -81,6 +94,7 @@ export function App() {
                     {view === "deals" && <DealsPage />}
                     {view === "genome" && <GenomePage />}
                     {view === "ledger" && <LedgerPage />}
+                    {view === "admin" && <AdminPage />}
                     {view === "settings" && <SettingsPage />}
                     {view === "help" && <HelpPage />}
                 </Suspense>
@@ -116,17 +130,6 @@ function AgentView({
                 orbState={orbState}
                 userName={userName}
             />
-
-            {/* Tool Approval Dialog — fixed overlay on top */}
-            {agent.pendingApproval && (
-                <ToolApproval
-                    approvalId={agent.pendingApproval.approvalId}
-                    toolName={agent.pendingApproval.toolName}
-                    toolArgs={agent.pendingApproval.toolArgs}
-                    riskLevel={agent.pendingApproval.riskLevel}
-                    onRespond={agent.respondToApproval}
-                />
-            )}
         </div>
     );
 }

@@ -51,6 +51,10 @@ export { ExecutionProofEngine } from "./security/execution-proofs.js";
 export { ContextSentinel } from "./sentinel/context-sentinel.js";
 export { AgentClient } from "./agent/agent-client.js";
 
+// ─── MCP Client ──────────────────────────────────────────
+export { MCPClientManager } from "./mcp/client-manager.js";
+export type { MCPServerConfig } from "./mcp/client-manager.js";
+
 // ─── Decision Ledger + Adaptive Security ────────────────
 export { DecisionLedger } from "./ledger/decision-ledger.js";
 export type { LedgerEntry, LedgerVerification, LedgerStats, ToolCallEntry, SecurityCheckEntry } from "./ledger/decision-ledger.js";

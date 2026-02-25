@@ -19,8 +19,10 @@
  *   const result = await multi.execute(userId, "Write a research report on...");
  */
 
-import type { ProviderName, AgentIdentity, AgentMessage, MultiAgentSession } from "@orbis/shared";
+import type { ProviderName, AgentIdentity, AgentMessage, MultiAgentSession, OrbisEvent } from "@orbis/shared";
 import { generateId } from "@orbis/shared";
+
+export type MultiAgentEventHandler = (event: OrbisEvent) => void;
 
 export interface AgentConfig {
     id: string;
@@ -82,6 +84,7 @@ export class MultiAgentOrchestrator {
     private provider: any;
     private agents: Map<string, AgentConfig> = new Map();
     private sessions: Map<string, MultiAgentSession> = new Map();
+    private eventHandler?: MultiAgentEventHandler;
 
     constructor(
         private providerFactory: (name: ProviderName) => any,
@@ -91,6 +94,15 @@ export class MultiAgentOrchestrator {
         for (const agent of SPECIALIST_AGENTS) {
             this.agents.set(agent.id, agent);
         }
+    }
+
+    /** Set event handler for progress notifications */
+    onEvent(handler: MultiAgentEventHandler): void {
+        this.eventHandler = handler;
+    }
+
+    private emit(event: OrbisEvent): void {
+        this.eventHandler?.(event);
     }
 
     /** Register a custom specialist agent */
@@ -117,6 +129,11 @@ export class MultiAgentOrchestrator {
 
         try {
             // 1. Plan: Orchestrator decides which agents to involve
+            this.emit({
+                type: "multi_agent.planning",
+                sessionId: session.id,
+                goal,
+            });
             const plan = await this.createPlan(goal);
 
             // 2. Track participating agents
@@ -158,6 +175,15 @@ export class MultiAgentOrchestrator {
                         ? `${task.instruction}\n\nContext from previous steps:\n${context}`
                         : task.instruction;
 
+                    // Emit delegation event
+                    this.emit({
+                        type: "multi_agent.delegating",
+                        sessionId: session.id,
+                        agentId: agent.id,
+                        agentRole: task.agentRole,
+                        instruction: task.instruction,
+                    });
+
                     // Record delegation message
                     session.messages.push({
                         fromAgent: "orchestrator",
@@ -189,6 +215,11 @@ export class MultiAgentOrchestrator {
             }
 
             // 4. Synthesize final response
+            this.emit({
+                type: "multi_agent.synthesizing",
+                sessionId: session.id,
+                agentCount: completed.size,
+            });
             const allResults = Array.from(results.entries())
                 .map(([idx, result]) => {
                     const task = plan.tasks[parseInt(idx, 10)];
@@ -199,6 +230,12 @@ export class MultiAgentOrchestrator {
             const finalResponse = await this.synthesize(goal, allResults);
 
             session.status = "completed";
+            this.emit({
+                type: "multi_agent.completed",
+                sessionId: session.id,
+                status: "completed",
+                messageCount: session.messages.length,
+            });
             return { response: finalResponse, session };
 
         } catch (err) {

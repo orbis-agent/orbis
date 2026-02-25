@@ -1,18 +1,24 @@
 /**
- * Browser Plugin — Headless browser tools via Playwright.
+ * Browser Plugin — Web browser tools via Playwright.
  *
- * Ported from Jarvis's browser pool system.
- * Provides: navigate, click, type, scroll, extract, screenshot.
+ * Modes:
+ * - "local" (default): Launches headless Chromium for isolated browsing
+ * - "cdp": Attaches to user's real Chrome via Chrome DevTools Protocol
+ *          (Chrome must be started with --remote-debugging-port=9222)
+ *
+ * Provides: navigate, click, type, extract, list_tabs (CDP only).
  */
 
 import type { OrbisPlugin, ToolDefinition, ToolResult, ToolContext } from "@orbis/shared";
+
+const isCDP = (process.env.BROWSER_MODE || "local") === "cdp";
 
 const tools: ToolDefinition[] = [
     {
         name: "browser_navigate",
         description: "Navigate to a URL and take a screenshot. Returns the page title and screenshot.",
         category: "browser",
-        riskLevel: "low",
+        riskLevel: isCDP ? "medium" : "low",
         cost: 2,
         parameters: [
             { name: "url", type: "string", description: "URL to navigate to", required: true },
@@ -23,7 +29,7 @@ const tools: ToolDefinition[] = [
         name: "browser_click",
         description: "Click an element on the current page by CSS selector.",
         category: "browser",
-        riskLevel: "low",
+        riskLevel: isCDP ? "medium" : "low",
         cost: 1,
         parameters: [
             { name: "selector", type: "string", description: "CSS selector of element to click", required: true },
@@ -33,7 +39,7 @@ const tools: ToolDefinition[] = [
         name: "browser_type",
         description: "Type text into an input field on the current page.",
         category: "browser",
-        riskLevel: "low",
+        riskLevel: isCDP ? "medium" : "low",
         cost: 1,
         parameters: [
             { name: "selector", type: "string", description: "CSS selector of input element", required: true },
@@ -44,22 +50,32 @@ const tools: ToolDefinition[] = [
         name: "browser_extract",
         description: "Extract text content from elements matching a CSS selector.",
         category: "browser",
-        riskLevel: "low",
+        riskLevel: isCDP ? "medium" : "low",
         cost: 1,
         parameters: [
             { name: "selector", type: "string", description: "CSS selector to extract from", required: true },
             { name: "attribute", type: "string", description: "HTML attribute to extract (default: textContent)", required: false },
         ],
     },
+    {
+        name: "browser_list_tabs",
+        description: "List all open tabs in the connected browser. Only available in CDP mode.",
+        category: "browser",
+        riskLevel: "medium",
+        cost: 1,
+        parameters: [],
+    },
 ];
 
 // Session-isolated browser contexts
-const contexts = new Map<string, any>();
+const contexts = new Map<string, { browser: any; ctx: any; page: any; cdp: boolean }>();
 
 const plugin: OrbisPlugin = {
     name: "browser",
-    version: "0.1.0",
-    description: "Headless browser for web navigation, scraping, and interaction",
+    version: "0.2.0",
+    description: isCDP
+        ? "Browser automation attached to user's Chrome via CDP"
+        : "Headless browser for web navigation, scraping, and interaction",
     tools,
 
     async execute(toolName, params, context): Promise<ToolResult> {
@@ -67,18 +83,35 @@ const plugin: OrbisPlugin = {
 
         // Get or create browser context for this session
         if (!contexts.has(context.sessionId)) {
-            const browser = await chromium.launch({
-                headless: process.env.BROWSER_HEADLESS !== "false",
-            });
-            const ctx = await browser.newContext({
-                viewport: { width: 1280, height: 720 },
-                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            });
-            const page = await ctx.newPage();
-            contexts.set(context.sessionId, { browser, ctx, page });
+            if (isCDP) {
+                const cdpUrl = process.env.BROWSER_CDP_URL;
+                if (!cdpUrl) {
+                    return { success: false, error: "BROWSER_CDP_URL is required when BROWSER_MODE=cdp. Start Chrome with --remote-debugging-port=9222" };
+                }
+                try {
+                    const browser = await chromium.connectOverCDP(cdpUrl);
+                    const existingContexts = browser.contexts();
+                    const ctx = existingContexts[0] || await browser.newContext();
+                    const pages = ctx.pages();
+                    const page = pages[0] || await ctx.newPage();
+                    contexts.set(context.sessionId, { browser, ctx, page, cdp: true });
+                } catch (err) {
+                    return { success: false, error: `CDP connection failed: ${(err as Error).message}. Is Chrome running with --remote-debugging-port?` };
+                }
+            } else {
+                const browser = await chromium.launch({
+                    headless: process.env.BROWSER_HEADLESS !== "false",
+                });
+                const ctx = await browser.newContext({
+                    viewport: { width: 1280, height: 720 },
+                    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                });
+                const page = await ctx.newPage();
+                contexts.set(context.sessionId, { browser, ctx, page, cdp: false });
+            }
         }
 
-        const { page } = contexts.get(context.sessionId)!;
+        const { browser, page } = contexts.get(context.sessionId)!;
 
         try {
             switch (toolName) {
@@ -124,6 +157,20 @@ const plugin: OrbisPlugin = {
                     return { success: true, data: { selector: params.selector, results, count: results.length } };
                 }
 
+                case "browser_list_tabs": {
+                    if (!isCDP) {
+                        return { success: false, error: "browser_list_tabs is only available in CDP mode (BROWSER_MODE=cdp)" };
+                    }
+                    const allContexts = browser.contexts();
+                    const tabs: { title: string; url: string }[] = [];
+                    for (const ctx of allContexts) {
+                        for (const p of ctx.pages()) {
+                            tabs.push({ title: await p.title(), url: p.url() });
+                        }
+                    }
+                    return { success: true, data: { tabs, count: tabs.length } };
+                }
+
                 default:
                     return { success: false, error: `Unknown tool: ${toolName}` };
             }
@@ -133,8 +180,13 @@ const plugin: OrbisPlugin = {
     },
 
     async cleanup() {
-        for (const [sessionId, { browser }] of contexts) {
-            await browser.close().catch(() => {});
+        for (const [sessionId, { browser, cdp }] of contexts) {
+            if (cdp) {
+                // In CDP mode: disconnect but don't close the user's browser
+                await browser.close().catch(() => {});
+            } else {
+                await browser.close().catch(() => {});
+            }
             contexts.delete(sessionId);
         }
     },

@@ -318,7 +318,12 @@ export type OrbisEvent =
     | { type: "security.mode.changed"; userId: string; toolCategory: string; oldMode: string; newMode: string }
     // ─── Plugin lifecycle ───────────────────────────────
     | { type: "plugin.registered"; pluginName: string; toolCount: number }
-    | { type: "plugin.error"; pluginName: string; toolName: string; error: string };
+    | { type: "plugin.error"; pluginName: string; toolName: string; error: string }
+    // ─── Multi-Agent ─────────────────────────────────────
+    | { type: "multi_agent.planning"; sessionId: string; goal: string }
+    | { type: "multi_agent.delegating"; sessionId: string; agentId: string; agentRole: string; instruction: string }
+    | { type: "multi_agent.synthesizing"; sessionId: string; agentCount: number }
+    | { type: "multi_agent.completed"; sessionId: string; status: string; messageCount: number };
 
 // ─── Cognition Types ────────────────────────────────────
 

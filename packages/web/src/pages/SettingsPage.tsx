@@ -5,6 +5,7 @@
 
 import React, { useState, useEffect, useCallback } from "react";
 import { apiFetch } from "../auth/api.js";
+import { SetupChecklist } from "../components/ui/SetupChecklist.js";
 
 // ─── Types ──────────────────────────────────────────────
 
@@ -110,6 +111,8 @@ export function SettingsPage() {
     return (
         <div style={{ padding: "32px 40px", maxWidth: 800, margin: "0 auto" }}>
             <h1 style={{ color: "#e6edf3", fontSize: 24, fontWeight: 600, marginBottom: 32 }}>Ajustes</h1>
+            <SetupChecklist />
+            <ApiKeysSection />
             <ProfileSection />
             <AgentSection />
             <VoiceSection />
@@ -117,7 +120,303 @@ export function SettingsPage() {
             <CognitionSection />
             <EmailSection />
             <ToolsSection />
+            <MCPSection />
             <IntegrationsSection />
+        </div>
+    );
+}
+
+// ─── API Keys ──────────────────────────────────────────
+
+interface ConfigKeyInfo {
+    key: string;
+    label: string;
+    isSet: boolean;
+    maskedValue: string;
+    placeholder: string;
+    helpUrl?: string;
+    source: "db" | "env" | "none";
+}
+
+interface ConfigKeyGroup {
+    category: string;
+    label: string;
+    keys: ConfigKeyInfo[];
+}
+
+const CATEGORY_ICONS: Record<string, string> = {
+    llm: "\uD83E\uDDE0",
+    voice: "\uD83C\uDF99\uFE0F",
+    search: "\uD83D\uDD0D",
+    ai: "\uD83C\uDFA8",
+    automation: "\u26A1",
+    channel: "\uD83D\uDCE8",
+};
+
+function ApiKeysSection() {
+    const [groups, setGroups] = useState<ConfigKeyGroup[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [expandedCat, setExpandedCat] = useState<string | null>(null);
+    const [editingKey, setEditingKey] = useState<string | null>(null);
+    const [newValue, setNewValue] = useState("");
+    const [saving, setSaving] = useState(false);
+    const [msg, setMsg] = useState<Feedback>(null);
+    const [showDevTips, setShowDevTips] = useState(false);
+
+    const load = useCallback(() => {
+        apiFetch<{ groups: ConfigKeyGroup[] }>("/api/config/keys")
+            .then(r => setGroups(r.groups))
+            .catch(() => {})
+            .finally(() => setLoading(false));
+    }, []);
+
+    useEffect(() => { load(); }, [load]);
+
+    const saveKey = async (key: string) => {
+        if (!newValue.trim()) return;
+        setSaving(true);
+        setMsg(null);
+        try {
+            const r = await apiFetch<{ groups: ConfigKeyGroup[] }>(`/api/config/keys/${key}`, {
+                method: "PUT",
+                body: { value: newValue },
+            });
+            setGroups(r.groups);
+            setEditingKey(null);
+            setNewValue("");
+            setMsg({ type: "success", text: "Guardado. Cambio aplicado inmediatamente." });
+        } catch (err) {
+            setMsg({ type: "error", text: err instanceof Error ? err.message : "Error al guardar." });
+        }
+        setSaving(false);
+    };
+
+    const deleteKey = async (key: string) => {
+        setSaving(true);
+        setMsg(null);
+        try {
+            const r = await apiFetch<{ groups: ConfigKeyGroup[] }>(`/api/config/keys/${key}`, { method: "DELETE" });
+            setGroups(r.groups);
+            setEditingKey(null);
+            setNewValue("");
+            setMsg({ type: "success", text: "Eliminado." });
+        } catch (err) {
+            setMsg({ type: "error", text: err instanceof Error ? err.message : "Error." });
+        }
+        setSaving(false);
+    };
+
+    if (loading) {
+        return (
+            <div id="api-keys" style={CARD}>
+                <div style={TITLE}>API Keys</div>
+                <div style={{ color: "#8b949e" }}>Cargando...</div>
+            </div>
+        );
+    }
+
+    return (
+        <div id="api-keys" style={CARD}>
+            <div style={TITLE}>API Keys</div>
+            <div style={{ color: "#484f58", fontSize: 12, marginTop: -10, marginBottom: 16 }}>
+                Configura las API keys de tus servicios. Los cambios se aplican inmediatamente sin reiniciar.
+            </div>
+
+            {msg && (
+                <div style={{
+                    padding: "8px 12px", borderRadius: 6, marginBottom: 16, fontSize: 13,
+                    background: msg.type === "success" ? "#23863620" : "#f8514920",
+                    color: msg.type === "success" ? "#3fb950" : "#f85149",
+                }}>
+                    {msg.text}
+                </div>
+            )}
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {groups.map(group => {
+                    const isExpanded = expandedCat === group.category;
+                    const setCount = group.keys.filter(k => k.isSet).length;
+                    const allSet = setCount === group.keys.length;
+                    const icon = CATEGORY_ICONS[group.category] || "\u2699\uFE0F";
+
+                    return (
+                        <div key={group.category} style={{
+                            background: "#0d1117", border: "1px solid #21262d", borderRadius: 8,
+                            overflow: "hidden", borderColor: isExpanded ? "#30363d" : "#21262d",
+                        }}>
+                            {/* Category header */}
+                            <div
+                                onClick={() => setExpandedCat(isExpanded ? null : group.category)}
+                                style={{
+                                    display: "flex", justifyContent: "space-between", alignItems: "center",
+                                    padding: "14px 16px", cursor: "pointer",
+                                }}
+                            >
+                                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                                    <span style={{ fontSize: 18 }}>{icon}</span>
+                                    <span style={{ color: "#e6edf3", fontSize: 14, fontWeight: 500 }}>{group.label}</span>
+                                </div>
+                                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                    <span style={{
+                                        padding: "2px 10px", borderRadius: 12, fontSize: 11,
+                                        background: allSet ? "#23863622" : setCount > 0 ? "#d2992222" : "#f8514915",
+                                        color: allSet ? "#3fb950" : setCount > 0 ? "#d29922" : "#8b949e",
+                                    }}>
+                                        {setCount}/{group.keys.length}
+                                    </span>
+                                    <span style={{
+                                        color: "#484f58", fontSize: 10,
+                                        transform: isExpanded ? "rotate(180deg)" : "rotate(0)",
+                                        transition: "transform 0.2s",
+                                    }}>{"\u25BC"}</span>
+                                </div>
+                            </div>
+
+                            {/* Expanded keys */}
+                            {isExpanded && (
+                                <div style={{ borderTop: "1px solid #21262d", padding: "8px 16px 14px" }}>
+                                    {group.keys.map(k => {
+                                        const isEditing = editingKey === k.key;
+
+                                        return (
+                                            <div key={k.key} style={{
+                                                padding: "10px 0",
+                                                borderBottom: "1px solid #161b2280",
+                                            }}>
+                                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                                                    <div style={{ flex: 1 }}>
+                                                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                                            <span style={{ color: "#e6edf3", fontSize: 13, fontWeight: 500 }}>{k.label}</span>
+                                                            {k.isSet && (
+                                                                <span style={{
+                                                                    padding: "1px 8px", borderRadius: 4, fontSize: 10,
+                                                                    background: "#23863622", color: "#3fb950",
+                                                                }}>
+                                                                    {k.source === "db" ? "Guardado" : "En .env"}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        {k.isSet && !isEditing && (
+                                                            <div style={{ color: "#484f58", fontSize: 12, marginTop: 4, fontFamily: "monospace" }}>
+                                                                {k.maskedValue}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                                                        {k.helpUrl && (
+                                                            <a
+                                                                href={k.helpUrl}
+                                                                target="_blank"
+                                                                rel="noopener noreferrer"
+                                                                style={{
+                                                                    padding: "4px 8px", fontSize: 11, color: "#00e5cc",
+                                                                    textDecoration: "none", border: "1px solid #21262d",
+                                                                    borderRadius: 4, background: "transparent",
+                                                                }}
+                                                            >
+                                                                Obtener
+                                                            </a>
+                                                        )}
+                                                        {!isEditing ? (
+                                                            <button
+                                                                onClick={() => { setEditingKey(k.key); setNewValue(""); setMsg(null); }}
+                                                                style={{
+                                                                    padding: "4px 10px", fontSize: 11,
+                                                                    background: "transparent", color: "#8b949e",
+                                                                    border: "1px solid #30363d", borderRadius: 4, cursor: "pointer",
+                                                                }}
+                                                            >
+                                                                {k.isSet ? "Cambiar" : "Configurar"}
+                                                            </button>
+                                                        ) : (
+                                                            <button
+                                                                onClick={() => { setEditingKey(null); setNewValue(""); }}
+                                                                style={{
+                                                                    padding: "4px 10px", fontSize: 11,
+                                                                    background: "transparent", color: "#8b949e",
+                                                                    border: "1px solid #30363d", borderRadius: 4, cursor: "pointer",
+                                                                }}
+                                                            >
+                                                                Cancelar
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </div>
+
+                                                {/* Edit form */}
+                                                {isEditing && (
+                                                    <div style={{ marginTop: 8, display: "flex", gap: 8, alignItems: "center" }}>
+                                                        <input
+                                                            type="password"
+                                                            value={newValue}
+                                                            onChange={e => setNewValue(e.target.value)}
+                                                            placeholder={k.placeholder}
+                                                            autoFocus
+                                                            onKeyDown={e => { if (e.key === "Enter") saveKey(k.key); }}
+                                                            style={{ ...INPUT, fontSize: 12, fontFamily: "monospace", flex: 1 }}
+                                                        />
+                                                        <button
+                                                            onClick={() => saveKey(k.key)}
+                                                            disabled={saving || !newValue.trim()}
+                                                            style={{
+                                                                padding: "8px 14px", fontSize: 12,
+                                                                background: saving || !newValue.trim() ? "#21262d" : "#238636",
+                                                                color: "#fff", border: "none", borderRadius: 6,
+                                                                cursor: saving ? "default" : "pointer", flexShrink: 0,
+                                                            }}
+                                                        >
+                                                            {saving ? "..." : "Guardar"}
+                                                        </button>
+                                                        {k.isSet && k.source === "db" && (
+                                                            <button
+                                                                onClick={() => deleteKey(k.key)}
+                                                                disabled={saving}
+                                                                style={{
+                                                                    padding: "8px 10px", fontSize: 12,
+                                                                    background: "transparent", color: "#f85149",
+                                                                    border: "1px solid #f8514940", borderRadius: 6,
+                                                                    cursor: "pointer", flexShrink: 0,
+                                                                }}
+                                                            >
+                                                                Eliminar
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
+
+            {/* Dev tips */}
+            <div style={{ marginTop: 16 }}>
+                <div
+                    onClick={() => setShowDevTips(!showDevTips)}
+                    style={{ color: "#484f58", fontSize: 12, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}
+                >
+                    <span style={{ transform: showDevTips ? "rotate(90deg)" : "rotate(0)", transition: "transform 0.2s" }}>{"\u25B6"}</span>
+                    Para desarrolladores (CLI)
+                </div>
+                {showDevTips && (
+                    <div style={{
+                        marginTop: 8, padding: "12px 16px", background: "#0d1117",
+                        border: "1px solid #21262d", borderRadius: 6, fontSize: 12, color: "#8b949e",
+                        lineHeight: 1.8,
+                    }}>
+                        Tambi&eacute;n puedes configurar estas keys en el archivo <code style={{ color: "#79c0ff" }}>.env</code> en la ra&iacute;z del proyecto:
+                        <div style={{ marginTop: 8, fontFamily: "monospace", color: "#79c0ff", fontSize: 11 }}>
+                            echo 'ANTHROPIC_API_KEY=sk-...' &gt;&gt; .env<br />
+                            echo 'ELEVENLABS_API_KEY=xi-...' &gt;&gt; .env<br />
+                            # Reinicia el servidor despu&eacute;s de modificar .env
+                        </div>
+                    </div>
+                )}
+            </div>
         </div>
     );
 }
@@ -641,6 +940,325 @@ function ToolsSection() {
                     {expanded ? "Mostrar menos" : `Ver todas (${tools.length})`}
                 </button>
             )}
+        </div>
+    );
+}
+
+// ─── MCP Servers ────────────────────────────────────────
+
+interface MCPServer {
+    id: string; name: string; transport: "stdio" | "http";
+    command?: string; args?: string[]; url?: string;
+    enabled: boolean; connected: boolean;
+    tool_count: number; last_error?: string;
+    last_connected_at?: string; created_at: string;
+}
+
+interface MCPTool { name: string; description: string; }
+
+function MCPSection() {
+    const [servers, setServers] = useState<MCPServer[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [showAdd, setShowAdd] = useState(false);
+    const [expandedId, setExpandedId] = useState<string | null>(null);
+    const [serverTools, setServerTools] = useState<Record<string, MCPTool[]>>({});
+    const [msg, setMsg] = useState<Feedback>(null);
+
+    // Add form state
+    const [newName, setNewName] = useState("");
+    const [newTransport, setNewTransport] = useState<"stdio" | "http">("stdio");
+    const [newCommand, setNewCommand] = useState("");
+    const [newArgs, setNewArgs] = useState("");
+    const [newUrl, setNewUrl] = useState("");
+    const [adding, setAdding] = useState(false);
+
+    const loadServers = useCallback(async () => {
+        try {
+            const data = await apiFetch<MCPServer[]>("/api/mcp/servers");
+            setServers(data);
+        } catch { /* ignore */ }
+        setLoading(false);
+    }, []);
+
+    useEffect(() => { loadServers(); }, [loadServers]);
+
+    const addServer = async () => {
+        if (!newName.trim()) return;
+        setAdding(true); setMsg(null);
+        try {
+            const body: Record<string, unknown> = { name: newName.trim(), transport: newTransport };
+            if (newTransport === "stdio") {
+                body.command = newCommand;
+                body.args = newArgs ? newArgs.split(" ").filter(Boolean) : [];
+            } else {
+                body.url = newUrl;
+            }
+            const result = await apiFetch<MCPServer & { connectError?: string; tools?: MCPTool[] }>("/api/mcp/servers", { method: "POST", body });
+            if (result.connectError) {
+                setMsg({ type: "error", text: `Servidor creado pero no se pudo conectar: ${result.connectError}` });
+            } else {
+                setMsg({ type: "success", text: `Servidor "${newName}" conectado. ${(result as any).tools?.length || 0} herramientas descubiertas.` });
+            }
+            setShowAdd(false); setNewName(""); setNewCommand(""); setNewArgs(""); setNewUrl("");
+            loadServers();
+        } catch (err) {
+            setMsg({ type: "error", text: err instanceof Error ? err.message : "Error al crear servidor" });
+        }
+        setAdding(false);
+    };
+
+    const connectServer = async (id: string) => {
+        setMsg(null);
+        try {
+            const result = await apiFetch<{ connected: boolean; toolCount: number; tools: MCPTool[] }>(`/api/mcp/servers/${id}/connect`, { method: "POST" });
+            setMsg({ type: "success", text: `Conectado. ${result.toolCount} herramientas descubiertas.` });
+            setServerTools(prev => ({ ...prev, [id]: result.tools }));
+            loadServers();
+        } catch (err) {
+            setMsg({ type: "error", text: err instanceof Error ? err.message : "Error de conexion" });
+        }
+    };
+
+    const disconnectServer = async (id: string) => {
+        setMsg(null);
+        try {
+            await apiFetch(`/api/mcp/servers/${id}/disconnect`, { method: "POST" });
+            setMsg({ type: "success", text: "Servidor desconectado." });
+            loadServers();
+        } catch (err) {
+            setMsg({ type: "error", text: err instanceof Error ? err.message : "Error" });
+        }
+    };
+
+    const deleteServer = async (id: string) => {
+        if (!window.confirm("Eliminar este servidor MCP?")) return;
+        setMsg(null);
+        try {
+            await apiFetch(`/api/mcp/servers/${id}`, { method: "DELETE" });
+            setMsg({ type: "success", text: "Servidor eliminado." });
+            loadServers();
+        } catch (err) {
+            setMsg({ type: "error", text: err instanceof Error ? err.message : "Error" });
+        }
+    };
+
+    const loadTools = async (id: string) => {
+        if (serverTools[id]) return;
+        try {
+            const tools = await apiFetch<MCPTool[]>("/api/mcp/tools");
+            setServerTools(prev => ({ ...prev, [id]: tools }));
+        } catch { /* ignore */ }
+    };
+
+    if (loading) return <div style={CARD}><div style={TITLE}>MCP Servers</div><div style={{ color: "#8b949e" }}>Cargando...</div></div>;
+
+    return (
+        <div style={CARD}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+                <div>
+                    <div style={TITLE}>MCP Servers</div>
+                    <div style={{ color: "#484f58", fontSize: 12, marginTop: -10 }}>
+                        Conecta servidores MCP externos para agregar herramientas al agente (AutoCAD, redes sociales, APIs, etc.)
+                    </div>
+                </div>
+                <button
+                    onClick={() => setShowAdd(!showAdd)}
+                    style={{
+                        padding: "6px 14px", background: showAdd ? "#21262d" : "#238636", color: "#fff",
+                        border: "none", borderRadius: 6, cursor: "pointer", fontSize: 13, flexShrink: 0,
+                    }}
+                >
+                    {showAdd ? "Cancelar" : "+ Agregar"}
+                </button>
+            </div>
+
+            {msg && (
+                <div style={{
+                    padding: "8px 12px", borderRadius: 6, marginBottom: 12, fontSize: 13,
+                    background: msg.type === "success" ? "#23863620" : "#f8514920",
+                    color: msg.type === "success" ? "#3fb950" : "#f85149",
+                }}>
+                    {msg.text}
+                </div>
+            )}
+
+            {/* Add Server Form */}
+            {showAdd && (
+                <div style={{
+                    background: "#0d1117", border: "1px solid #30363d", borderRadius: 8,
+                    padding: 16, marginBottom: 16,
+                }}>
+                    <div style={{ marginBottom: 12 }}>
+                        <label style={LBL}>Nombre del servidor</label>
+                        <input value={newName} onChange={e => setNewName(e.target.value)}
+                            placeholder="ej: filesystem, autocad, twitter" style={INPUT} />
+                    </div>
+
+                    <div style={{ marginBottom: 12 }}>
+                        <label style={LBL}>Transporte</label>
+                        <div style={{ display: "flex", gap: 8 }}>
+                            {(["stdio", "http"] as const).map(t => (
+                                <button key={t} onClick={() => setNewTransport(t)} style={{
+                                    flex: 1, padding: "8px", textAlign: "center" as const,
+                                    background: newTransport === t ? "#1f6feb22" : "#161b22",
+                                    color: newTransport === t ? "#00e5cc" : "#8b949e",
+                                    border: newTransport === t ? "1px solid #00e5cc" : "1px solid #30363d",
+                                    borderRadius: 6, cursor: "pointer", fontSize: 13,
+                                }}>
+                                    {t === "stdio" ? "Stdio (proceso local)" : "HTTP (servidor remoto)"}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    {newTransport === "stdio" ? (
+                        <>
+                            <div style={{ marginBottom: 12 }}>
+                                <label style={LBL}>Comando</label>
+                                <input value={newCommand} onChange={e => setNewCommand(e.target.value)}
+                                    placeholder="ej: npx, node, python" style={{ ...INPUT, fontFamily: "monospace" }} />
+                            </div>
+                            <div style={{ marginBottom: 12 }}>
+                                <label style={LBL}>Argumentos (separados por espacio)</label>
+                                <input value={newArgs} onChange={e => setNewArgs(e.target.value)}
+                                    placeholder="ej: -y @modelcontextprotocol/server-filesystem /path/to/dir"
+                                    style={{ ...INPUT, fontFamily: "monospace" }} />
+                            </div>
+                        </>
+                    ) : (
+                        <div style={{ marginBottom: 12 }}>
+                            <label style={LBL}>URL del servidor</label>
+                            <input value={newUrl} onChange={e => setNewUrl(e.target.value)}
+                                placeholder="http://localhost:8080/mcp" style={{ ...INPUT, fontFamily: "monospace" }} />
+                        </div>
+                    )}
+
+                    <button onClick={addServer} disabled={adding || !newName.trim() || (newTransport === "stdio" ? !newCommand : !newUrl)}
+                        style={{
+                            padding: "8px 20px", fontSize: 14,
+                            background: adding ? "#21262d" : "#238636", color: "#fff",
+                            border: "none", borderRadius: 6,
+                            cursor: adding ? "default" : "pointer",
+                        }}
+                    >
+                        {adding ? "Conectando..." : "Conectar servidor"}
+                    </button>
+                </div>
+            )}
+
+            {/* Server List */}
+            {servers.length === 0 && !showAdd && (
+                <div style={{
+                    padding: "24px", textAlign: "center" as const, color: "#484f58", fontSize: 13,
+                    background: "#0d1117", borderRadius: 8, border: "1px solid #21262d",
+                }}>
+                    No hay servidores MCP configurados. Haz clic en "+ Agregar" para conectar uno.
+                </div>
+            )}
+
+            <div style={{ display: "flex", flexDirection: "column" as const, gap: 8 }}>
+                {servers.map(srv => {
+                    const isExpanded = expandedId === srv.id;
+                    const tools = serverTools[srv.id] || [];
+
+                    return (
+                        <div key={srv.id} style={{
+                            background: "#0d1117", border: "1px solid #21262d", borderRadius: 8,
+                            overflow: "hidden",
+                        }}>
+                            {/* Header */}
+                            <div
+                                onClick={() => { setExpandedId(isExpanded ? null : srv.id); if (!isExpanded) loadTools(srv.id); }}
+                                style={{
+                                    display: "flex", justifyContent: "space-between", alignItems: "center",
+                                    padding: "12px 16px", cursor: "pointer",
+                                }}
+                            >
+                                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                                    <div style={{
+                                        width: 8, height: 8, borderRadius: "50%",
+                                        background: srv.connected ? "#3fb950" : "#484f58",
+                                    }} />
+                                    <div>
+                                        <div style={{ color: "#e6edf3", fontSize: 14, fontWeight: 500 }}>{srv.name}</div>
+                                        <div style={{ color: "#484f58", fontSize: 11 }}>
+                                            {srv.transport} | {srv.tool_count} herramientas
+                                            {srv.last_error && <span style={{ color: "#f85149", marginLeft: 8 }}>Error: {srv.last_error.substring(0, 50)}</span>}
+                                        </div>
+                                    </div>
+                                </div>
+                                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                    <span style={{
+                                        padding: "2px 8px", borderRadius: 10, fontSize: 10,
+                                        background: srv.connected ? "#23863622" : "#f8514915",
+                                        color: srv.connected ? "#3fb950" : "#8b949e",
+                                    }}>
+                                        {srv.connected ? "Conectado" : "Desconectado"}
+                                    </span>
+                                    <span style={{ color: "#484f58", fontSize: 10, transform: isExpanded ? "rotate(180deg)" : "rotate(0)", transition: "transform 0.2s" }}>
+                                        {"\u25BC"}
+                                    </span>
+                                </div>
+                            </div>
+
+                            {/* Expanded */}
+                            {isExpanded && (
+                                <div style={{ borderTop: "1px solid #21262d", padding: "12px 16px" }}>
+                                    {/* Server details */}
+                                    <div style={{ marginBottom: 12, fontSize: 12, color: "#8b949e" }}>
+                                        {srv.transport === "stdio" && srv.command && (
+                                            <div><span style={{ color: "#484f58" }}>Comando:</span> <code style={{ color: "#79c0ff" }}>{srv.command} {(srv.args || []).join(" ")}</code></div>
+                                        )}
+                                        {srv.transport === "http" && srv.url && (
+                                            <div><span style={{ color: "#484f58" }}>URL:</span> <code style={{ color: "#79c0ff" }}>{srv.url}</code></div>
+                                        )}
+                                        {srv.last_connected_at && (
+                                            <div style={{ marginTop: 4 }}><span style={{ color: "#484f58" }}>Ultima conexion:</span> {new Date(srv.last_connected_at).toLocaleString()}</div>
+                                        )}
+                                    </div>
+
+                                    {/* Tools list */}
+                                    {tools.length > 0 && (
+                                        <div style={{ marginBottom: 12 }}>
+                                            <div style={{ ...LBL, marginBottom: 6 }}>Herramientas descubiertas ({tools.length})</div>
+                                            <div style={{ display: "flex", flexWrap: "wrap" as const, gap: 4 }}>
+                                                {tools.map(t => (
+                                                    <span key={t.name} title={t.description} style={{
+                                                        padding: "2px 8px", borderRadius: 4, fontSize: 11,
+                                                        background: "#1f6feb15", color: "#79c0ff",
+                                                        border: "1px solid #1f6feb30",
+                                                    }}>
+                                                        {t.name}
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {/* Actions */}
+                                    <div style={{ display: "flex", gap: 8 }}>
+                                        {srv.connected ? (
+                                            <button onClick={() => disconnectServer(srv.id)} style={{
+                                                padding: "6px 14px", fontSize: 12, background: "transparent",
+                                                color: "#d29922", border: "1px solid #d2992240", borderRadius: 6, cursor: "pointer",
+                                            }}>Desconectar</button>
+                                        ) : (
+                                            <button onClick={() => connectServer(srv.id)} style={{
+                                                padding: "6px 14px", fontSize: 12, background: "#238636",
+                                                color: "#fff", border: "none", borderRadius: 6, cursor: "pointer",
+                                            }}>Conectar</button>
+                                        )}
+                                        <button onClick={() => deleteServer(srv.id)} style={{
+                                            padding: "6px 14px", fontSize: 12, background: "transparent",
+                                            color: "#f85149", border: "1px solid #f8514930", borderRadius: 6, cursor: "pointer",
+                                        }}>Eliminar</button>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
         </div>
     );
 }
