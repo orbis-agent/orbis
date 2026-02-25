@@ -7,6 +7,7 @@ import React, { useState, useCallback, useEffect } from "react";
 import type { useAgent } from "../../hooks/useAgent.js";
 import type { useVoice } from "../../hooks/useVoice.js";
 import type { useVision } from "../../hooks/useVision.js";
+import type { OrbState } from "../../hooks/useOrbState.js";
 import { useSessions } from "../../hooks/useSessions.js";
 import { useKnowledgeBase } from "../../hooks/useKnowledgeBase.js";
 import { ConversationSidebar } from "./ConversationSidebar.js";
@@ -16,10 +17,11 @@ interface ChatLayoutProps {
     agent: ReturnType<typeof useAgent>;
     voice: ReturnType<typeof useVoice>;
     vision: ReturnType<typeof useVision>;
+    orbState?: OrbState;
     userName?: string;
 }
 
-export function ChatLayout({ agent, voice, vision, userName }: ChatLayoutProps) {
+export function ChatLayout({ agent, voice, vision, orbState, userName }: ChatLayoutProps) {
     const sessions = useSessions();
     const kb = useKnowledgeBase();
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -94,6 +96,7 @@ export function ChatLayout({ agent, voice, vision, userName }: ChatLayoutProps) 
                 onNewChat={handleNewChat}
                 isCollapsed={sidebarCollapsed}
                 voiceState={voice.state}
+                orbState={orbState}
                 kbDocuments={kb.documents}
                 kbIsLoading={kb.isLoading}
                 kbIsUploading={kb.isUploading}
@@ -109,6 +112,7 @@ export function ChatLayout({ agent, voice, vision, userName }: ChatLayoutProps) 
                 sidebarCollapsed={sidebarCollapsed}
                 userName={userName}
                 voiceState={voice.state}
+                orbState={orbState}
                 onVoiceToggle={handleVoiceToggle}
                 isListening={voice.state !== "idle"}
                 voiceAvailable={voice.isAvailable}

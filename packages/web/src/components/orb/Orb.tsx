@@ -1,11 +1,11 @@
 /**
  * The Orbis Orb — 3D animated sphere that represents the agent.
  *
- * Visual states:
- * - Idle: Gentle pulse, dim glow
- * - Listening: Brighter, responsive to audio levels
- * - Processing: Spinning/morphing animation
- * - Speaking: Pulsing with speech rhythm
+ * Living Orb State System:
+ * - Phase: idle / listening / processing / speaking (smooth lerp)
+ * - Confidence: Warm glow when confident, cool blue when uncertain
+ * - Cognitive Load: Displacement intensity + animation speed scale
+ * - Security Alert: Amber/red pulse overlay for approval/blocked states
  *
  * Built with React Three Fiber + Three.js
  */
@@ -13,30 +13,49 @@
 import React, { useRef, useMemo } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import * as THREE from "three";
+import type { OrbState } from "../../hooks/useOrbState.js";
 
 interface OrbProps {
-    state: "idle" | "listening" | "processing" | "speaking";
-    isListening: boolean;
-    isSpeaking: boolean;
+    orbState: OrbState;
     onClick: () => void;
 }
 
-function OrbMesh({ state }: { state: string }) {
+/** Lerp toward target at the given speed (0–1 per frame) */
+function lerpTo(current: number, target: number, speed: number): number {
+    return current + (target - current) * speed;
+}
+
+function OrbMesh({ orbState }: { orbState: OrbState }) {
     const meshRef = useRef<THREE.Mesh>(null!);
     const materialRef = useRef<THREE.ShaderMaterial>(null!);
+
+    // Internal lerp'd values (updated per frame, not per React render)
+    const lerped = useRef({
+        phase: 0,
+        confidence: 0.7,
+        cognitiveLoad: 0,
+        securityIntensity: 0,
+    });
 
     const shaderMaterial = useMemo(() => {
         return new THREE.ShaderMaterial({
             uniforms: {
                 uTime: { value: 0 },
-                uState: { value: 0 }, // 0=idle, 1=listening, 2=processing, 3=speaking
+                uPhase: { value: 0 },           // 0=idle, 1=listening, 2=processing, 3=speaking
+                uConfidence: { value: 0.7 },     // 0–1
+                uCognitiveLoad: { value: 0 },    // 0–1
+                uSecurityIntensity: { value: 0 }, // 0–1
+                uSecurityType: { value: 0 },      // 0=none, 1=auto_approved, 2=approval_required, 3=blocked
                 uColor1: { value: new THREE.Color("#1a73e8") },
                 uColor2: { value: new THREE.Color("#7c3aed") },
                 uColor3: { value: new THREE.Color("#06b6d4") },
             },
             vertexShader: `
                 uniform float uTime;
-                uniform float uState;
+                uniform float uPhase;
+                uniform float uConfidence;
+                uniform float uCognitiveLoad;
+                uniform float uSecurityIntensity;
                 varying vec3 vNormal;
                 varying vec3 vPosition;
                 varying float vDisplacement;
@@ -93,12 +112,38 @@ function OrbMesh({ state }: { state: string }) {
                     vNormal = normal;
                     vPosition = position;
 
-                    // Displacement intensity based on state
-                    float intensity = 0.05; // idle
-                    float speed = 0.3;
-                    if (uState > 0.5) { intensity = 0.12; speed = 0.5; }   // listening
-                    if (uState > 1.5) { intensity = 0.2; speed = 1.2; }    // processing
-                    if (uState > 2.5) { intensity = 0.15; speed = 0.8; }   // speaking
+                    // Base displacement per phase (smooth interpolation)
+                    float idleIntensity = 0.05;
+                    float listenIntensity = 0.12;
+                    float processIntensity = 0.2;
+                    float speakIntensity = 0.15;
+
+                    float idleSpeed = 0.3;
+                    float listenSpeed = 0.5;
+                    float processSpeed = 1.2;
+                    float speakSpeed = 0.8;
+
+                    // Smoothly blend between phases
+                    float p = uPhase;
+                    float intensity, speed;
+                    if (p < 1.0) {
+                        intensity = mix(idleIntensity, listenIntensity, p);
+                        speed = mix(idleSpeed, listenSpeed, p);
+                    } else if (p < 2.0) {
+                        intensity = mix(listenIntensity, processIntensity, p - 1.0);
+                        speed = mix(listenSpeed, processSpeed, p - 1.0);
+                    } else {
+                        intensity = mix(processIntensity, speakIntensity, p - 2.0);
+                        speed = mix(processSpeed, speakSpeed, p - 2.0);
+                    }
+
+                    // Cognitive load amplifies displacement
+                    intensity += uCognitiveLoad * 0.08;
+                    speed += uCognitiveLoad * 0.4;
+
+                    // Security alert adds rapid surface distortion
+                    float securityNoise = uSecurityIntensity * 0.06 * sin(uTime * 8.0 + position.y * 5.0);
+                    intensity += abs(securityNoise);
 
                     float noise = snoise(position * 2.0 + uTime * speed);
                     vDisplacement = noise * intensity;
@@ -109,7 +154,11 @@ function OrbMesh({ state }: { state: string }) {
             `,
             fragmentShader: `
                 uniform float uTime;
-                uniform float uState;
+                uniform float uPhase;
+                uniform float uConfidence;
+                uniform float uCognitiveLoad;
+                uniform float uSecurityIntensity;
+                uniform float uSecurityType;
                 uniform vec3 uColor1;
                 uniform vec3 uColor2;
                 uniform vec3 uColor3;
@@ -118,24 +167,57 @@ function OrbMesh({ state }: { state: string }) {
                 varying float vDisplacement;
 
                 void main() {
-                    // Mix colors based on position and time
+                    // Base color mix from position and time
                     float mixFactor = sin(vPosition.y * 3.0 + uTime * 0.5) * 0.5 + 0.5;
                     vec3 color = mix(uColor1, uColor2, mixFactor);
                     color = mix(color, uColor3, sin(vPosition.x * 2.0 + uTime * 0.3) * 0.3 + 0.3);
 
-                    // Brightness based on state
-                    float brightness = 0.6; // idle
-                    if (uState > 0.5) brightness = 0.85;  // listening
-                    if (uState > 1.5) brightness = 1.0;   // processing
-                    if (uState > 2.5) brightness = 0.9;   // speaking
+                    // Confidence shifts color warmth
+                    // High confidence → warmer (toward cyan-green #00e5cc)
+                    // Low confidence → cooler (toward blue-purple)
+                    vec3 warmTint = vec3(0.0, 0.9, 0.8);  // #00e5cc
+                    vec3 coolTint = vec3(0.4, 0.2, 0.8);   // purple-blue
+                    vec3 confidenceTint = mix(coolTint, warmTint, uConfidence);
+                    color = mix(color, confidenceTint, 0.25);
 
-                    // Fresnel edge glow
+                    // Brightness from smoothed phase
+                    float brightness = 0.6;  // idle base
+                    float p = uPhase;
+                    if (p < 1.0) {
+                        brightness = mix(0.6, 0.85, p);
+                    } else if (p < 2.0) {
+                        brightness = mix(0.85, 1.0, p - 1.0);
+                    } else {
+                        brightness = mix(1.0, 0.9, p - 2.0);
+                    }
+
+                    // Confidence modulates brightness slightly
+                    brightness += (uConfidence - 0.5) * 0.1;
+
+                    // Fresnel edge glow — intensity scales with confidence
                     vec3 viewDir = normalize(cameraPosition - vPosition);
                     float fresnel = pow(1.0 - max(dot(viewDir, vNormal), 0.0), 3.0);
-                    color += fresnel * vec3(0.3, 0.5, 1.0) * brightness;
+                    float fresnelIntensity = 0.8 + uConfidence * 0.4;
+                    color += fresnel * confidenceTint * fresnelIntensity * brightness;
 
                     // Displacement coloring
                     color += vDisplacement * vec3(0.5, 0.2, 0.8);
+
+                    // ─── Security alert overlay ───────────────────
+                    if (uSecurityIntensity > 0.01) {
+                        // Alert type: 1=auto_approved (green flash), 2=approval_required (amber), 3=blocked (red)
+                        vec3 alertColor;
+                        if (uSecurityType > 2.5) {
+                            alertColor = vec3(1.0, 0.15, 0.1);  // Red — blocked
+                        } else if (uSecurityType > 1.5) {
+                            alertColor = vec3(1.0, 0.7, 0.1);   // Amber — approval required
+                        } else {
+                            alertColor = vec3(0.1, 0.9, 0.6);   // Green — auto approved
+                        }
+                        // Pulsing overlay
+                        float pulse = sin(uTime * 6.0) * 0.5 + 0.5;
+                        color = mix(color, alertColor, uSecurityIntensity * pulse * 0.4);
+                    }
 
                     gl_FragColor = vec4(color * brightness, 0.95);
                 }
@@ -146,17 +228,32 @@ function OrbMesh({ state }: { state: string }) {
 
     useFrame(({ clock }) => {
         const t = clock.getElapsedTime();
-        shaderMaterial.uniforms.uTime.value = t;
+        const l = lerped.current;
 
-        const stateMap: Record<string, number> = {
-            idle: 0, listening: 1, processing: 2, speaking: 3,
+        // Smooth lerp all values per frame (60fps organic transitions)
+        l.phase = lerpTo(l.phase, orbState.smoothPhase, 0.06);
+        l.confidence = lerpTo(l.confidence, orbState.confidence, 0.04);
+        l.cognitiveLoad = lerpTo(l.cognitiveLoad, orbState.cognitiveLoad, 0.08);
+        l.securityIntensity = lerpTo(l.securityIntensity, orbState.securityIntensity, 0.1);
+
+        // Map security alert type to number
+        const secTypeMap: Record<string, number> = {
+            none: 0, auto_approved: 1, approval_required: 2, blocked: 3,
         };
-        shaderMaterial.uniforms.uState.value = stateMap[state] || 0;
 
-        // Gentle rotation
+        // Update shader uniforms
+        shaderMaterial.uniforms.uTime.value = t;
+        shaderMaterial.uniforms.uPhase.value = l.phase;
+        shaderMaterial.uniforms.uConfidence.value = l.confidence;
+        shaderMaterial.uniforms.uCognitiveLoad.value = l.cognitiveLoad;
+        shaderMaterial.uniforms.uSecurityIntensity.value = l.securityIntensity;
+        shaderMaterial.uniforms.uSecurityType.value = secTypeMap[orbState.securityAlert] || 0;
+
+        // Gentle rotation — speed influenced by cognitive load
         if (meshRef.current) {
-            meshRef.current.rotation.y = t * 0.1;
-            meshRef.current.rotation.x = Math.sin(t * 0.2) * 0.1;
+            const rotSpeed = 0.1 + l.cognitiveLoad * 0.15;
+            meshRef.current.rotation.y = t * rotSpeed;
+            meshRef.current.rotation.x = Math.sin(t * 0.2) * (0.1 + l.cognitiveLoad * 0.05);
         }
     });
 
@@ -167,7 +264,7 @@ function OrbMesh({ state }: { state: string }) {
     );
 }
 
-export function Orb({ state, onClick }: OrbProps) {
+export function Orb({ orbState, onClick }: OrbProps) {
     return (
         <div
             onClick={onClick}
@@ -177,7 +274,7 @@ export function Orb({ state, onClick }: OrbProps) {
                 <ambientLight intensity={0.2} />
                 <pointLight position={[5, 5, 5]} intensity={0.5} color="#00e5cc" />
                 <pointLight position={[-5, -3, 3]} intensity={0.3} color="#7c3aed" />
-                <OrbMesh state={state} />
+                <OrbMesh orbState={orbState} />
             </Canvas>
         </div>
     );

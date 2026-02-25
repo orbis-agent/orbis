@@ -5,6 +5,7 @@
 import React, { useState } from "react";
 import type { SessionSummary } from "../../hooks/useSessions.js";
 import type { KBDocument } from "../../hooks/useKnowledgeBase.js";
+import type { OrbState } from "../../hooks/useOrbState.js";
 import { MiniOrb } from "./MiniOrb.js";
 import { KnowledgePanel } from "./KnowledgePanel.js";
 
@@ -17,6 +18,7 @@ interface ConversationSidebarProps {
     onNewChat: () => void;
     isCollapsed: boolean;
     voiceState?: string;
+    orbState?: OrbState;
     // Knowledge Base props
     kbDocuments: KBDocument[];
     kbIsLoading: boolean;
@@ -54,6 +56,7 @@ export function ConversationSidebar({
     onNewChat,
     isCollapsed,
     voiceState,
+    orbState,
     kbDocuments,
     kbIsLoading,
     kbIsUploading,
@@ -214,7 +217,7 @@ export function ConversationSidebar({
                         alignItems: "center",
                         gap: 10,
                     }}>
-                        <MiniOrb size={24} state={(voiceState as any) || "idle"} />
+                        <MiniOrb size={24} state={(voiceState as any) || "idle"} orbState={orbState} />
                         <span style={{ fontSize: 12, color: "#484f58" }}>Orbis Agent</span>
                     </div>
                 </>

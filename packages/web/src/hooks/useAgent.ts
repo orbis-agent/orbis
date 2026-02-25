@@ -13,6 +13,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { apiFetch, getAccessToken, ApiError } from "../auth/api.js";
 import type { ToolEvent } from "../components/chat/ToolIndicator.js";
+import type { OrbSignal } from "./useOrbState.js";
 
 export interface Message {
     role: "user" | "assistant";
@@ -51,6 +52,7 @@ interface UseAgentReturn {
     sendVisionFrame: (base64: string) => void;
     notifications: PushNotification[];
     dismissNotification: (id: string) => void;
+    orbSignals: OrbSignal[];
 }
 
 export function useAgent(): UseAgentReturn {
@@ -59,6 +61,7 @@ export function useAgent(): UseAgentReturn {
     const [isLoading, setIsLoading] = useState(false);
     const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
     const [notifications, setNotifications] = useState<PushNotification[]>([]);
+    const [orbSignals, setOrbSignals] = useState<OrbSignal[]>([]);
     const sessionIdRef = useRef<string | null>(null);
     const wsRef = useRef<WebSocket | null>(null);
     const wsReady = useRef(false);
@@ -296,6 +299,22 @@ export function useAgent(): UseAgentReturn {
                             timestamp: new Date(),
                         });
                     }
+
+                    // ─── Forward signals to Orb state system ───
+                    const ORB_SIGNAL_TYPES = new Set([
+                        "tool.started", "tool.completed",
+                        "tool.approval_required", "tool.approval_result",
+                        "cognition.evaluation.completed",
+                        "security.auto_approved", "security.trust.updated",
+                        "ledger.entry.created",
+                    ]);
+                    if (ORB_SIGNAL_TYPES.has(msg.type)) {
+                        setOrbSignals(prev => [...prev, {
+                            type: msg.type,
+                            timestamp: Date.now(),
+                            data: msg,
+                        }].slice(-50)); // Keep last 50 signals
+                    }
                 } catch {
                     console.warn("[WS] Failed to parse message");
                 }
@@ -493,5 +512,6 @@ export function useAgent(): UseAgentReturn {
         pendingApproval, respondToApproval,
         sendVisionFrame,
         notifications, dismissNotification,
+        orbSignals,
     };
 }

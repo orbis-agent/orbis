@@ -5,6 +5,7 @@ import { NotificationToast } from "../components/ui/NotificationToast.js";
 import { useVoice, type VoicePrefs } from "../hooks/useVoice.js";
 import { useAgent } from "../hooks/useAgent.js";
 import { useVision, type VisionPrefs } from "../hooks/useVision.js";
+import { useOrbState } from "../hooks/useOrbState.js";
 import { useAuth } from "../auth/AuthContext.js";
 import { Sidebar, type View } from "../components/ui/Sidebar.js";
 import { apiFetch } from "../auth/api.js";
@@ -34,6 +35,7 @@ export function App() {
 
     const voice = useVoice(agent.sessionId, agent.sendMessage, agent.messages, voicePrefs);
     const vision = useVision(agent.sessionId, agent.sendVisionFrame, visionPrefs);
+    const orbState = useOrbState(voice.state, agent.isLoading, agent.orbSignals);
 
     return (
         <div style={{
@@ -67,6 +69,7 @@ export function App() {
                         agent={agent}
                         voice={voice}
                         vision={vision}
+                        orbState={orbState}
                         userName={user?.name || user?.email}
                     />
                 )}
@@ -91,11 +94,13 @@ function AgentView({
     agent,
     voice,
     vision,
+    orbState,
     userName,
 }: {
     agent: ReturnType<typeof useAgent>;
     voice: ReturnType<typeof useVoice>;
     vision: ReturnType<typeof useVision>;
+    orbState: ReturnType<typeof useOrbState>;
     userName?: string;
 }) {
     return (
@@ -108,6 +113,7 @@ function AgentView({
                 agent={agent}
                 voice={voice}
                 vision={vision}
+                orbState={orbState}
                 userName={userName}
             />
 

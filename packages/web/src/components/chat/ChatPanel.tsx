@@ -5,6 +5,7 @@
 
 import React, { useRef, useEffect, useState, useCallback } from "react";
 import type { Message } from "../../hooks/useAgent.js";
+import type { OrbState } from "../../hooks/useOrbState.js";
 import { MessageBubble } from "./MessageBubble.js";
 import { ThinkingIndicator } from "./ThinkingIndicator.js";
 import { ChatInput } from "./ChatInput.js";
@@ -18,6 +19,7 @@ interface ChatPanelProps {
     sidebarCollapsed?: boolean;
     userName?: string;
     voiceState?: string;
+    orbState?: OrbState;
     onVoiceToggle?: () => void;
     isListening?: boolean;
     voiceAvailable?: boolean;
@@ -57,6 +59,7 @@ export function ChatPanel({
     sidebarCollapsed,
     userName,
     voiceState,
+    orbState,
     onVoiceToggle,
     isListening,
     voiceAvailable,
@@ -128,7 +131,7 @@ export function ChatPanel({
                         ☰
                     </button>
                 )}
-                <MiniOrb size={24} state={(voiceState as any) || "idle"} />
+                <MiniOrb size={24} state={(voiceState as any) || "idle"} orbState={orbState} />
                 <span style={{ color: "#e6edf3", fontSize: 14, fontWeight: 500 }}>
                     Orbis
                 </span>
@@ -190,7 +193,7 @@ export function ChatPanel({
                         padding: 24,
                         gap: 24,
                     }}>
-                        <MiniOrb size={120} state="idle" />
+                        <MiniOrb size={120} state="idle" orbState={orbState} />
                         <h2 style={{
                             color: "#e6edf3",
                             fontSize: 24,
