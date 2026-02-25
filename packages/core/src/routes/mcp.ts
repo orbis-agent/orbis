@@ -141,7 +141,7 @@ export function createMcpRouter(
 
             // Verify ownership
             const existing = await db.query(
-                "SELECT id FROM mcp_servers WHERE id = $1 AND user_id = $2",
+                "SELECT id, name FROM mcp_servers WHERE id = $1 AND user_id = $2",
                 [serverId, req.userId!],
             );
             if (existing.rows.length === 0) {
@@ -177,7 +177,9 @@ export function createMcpRouter(
 
             // Disconnect old connection if config changed
             await mcpManager.disconnect(serverId);
-            await plugins.unregister(`mcp-${serverId}`).catch(() => {});
+            const oldName = existing.rows[0].name;
+            const oldPluginName = `mcp-${oldName.toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "").substring(0, 20)}`;
+            await plugins.unregister(oldPluginName).catch(() => {});
 
             res.json(result.rows[0]);
         } catch (err) {

@@ -93,9 +93,17 @@ export class PluginManager {
         return undefined;
     }
 
-    /** Convert tools to Anthropic's API format */
-    toAnthropicFormat(): object[] {
-        return this.listTools().map(tool => ({
+    /** Convert tools to Anthropic's API format.
+     *  If allowedMcpToolNames is provided, only MCP tools in the set are included.
+     *  Non-MCP tools are always included. */
+    toAnthropicFormat(allowedMcpToolNames?: Set<string>): object[] {
+        let tools = this.listTools();
+        if (allowedMcpToolNames) {
+            tools = tools.filter(t =>
+                !t.name.startsWith("mcp_") || allowedMcpToolNames.has(t.name),
+            );
+        }
+        return tools.map(tool => ({
             name: tool.name,
             description: tool.description,
             input_schema: {

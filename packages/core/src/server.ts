@@ -394,6 +394,7 @@ export async function createServer() {
         log.info("MCP client manager initialized (no servers table yet)");
     }
 
+    agent.setMcpManager(mcpManager);
     const mcpRouter = createMcpRouter(mcpManager, plugins, db);
     app.use("/api/mcp", requireAuth, mcpRouter);
 

@@ -37,6 +37,7 @@ import { PromptGenome } from "../genome/prompt-genome.js";
 import { GenomeMutator } from "../genome/genome-mutator.js";
 import { ExecutionProofEngine } from "../security/execution-proofs.js";
 import { DecisionLedger } from "../ledger/decision-ledger.js";
+import type { MCPClientManager } from "../mcp/client-manager.js";
 import { createHash } from "crypto";
 
 const agentLog = logger.child({ module: "agent" });
@@ -204,6 +205,8 @@ export class OrbisAgent {
     private ledger?: DecisionLedger;
     /** Per-session desktop action tracking for visual verification guard */
     private desktopTrackers = new Map<string, DesktopActionTracker>();
+    /** MCP client manager (optional) — used to filter MCP tools by user */
+    private mcpManager?: MCPClientManager;
 
     constructor(
         private provider: LLMProvider,
@@ -257,6 +260,11 @@ export class OrbisAgent {
      */
     clearApprovalHandler(): void {
         this.security.onApprovalRequired(async () => false);
+    }
+
+    /** Set the MCP client manager for per-user tool filtering */
+    setMcpManager(mcpManager: MCPClientManager): void {
+        this.mcpManager = mcpManager;
     }
 
     /** Run meta-cognition analysis (called by scheduler) */
@@ -409,7 +417,11 @@ export class OrbisAgent {
         // Build context with semantic memory recall
         const history = await this.getHistory(sessionId);
         const memoryContext = await this.memory.buildContext(userId, userMessage);
-        const pluginTools = this.plugins.toAnthropicFormat();
+        // Build tool list — filter MCP tools to only show this user's tools
+        const allowedMcpTools = this.mcpManager
+            ? new Set(this.mcpManager.getToolsForUser(userId).map(t => t.name))
+            : undefined;
+        const pluginTools = this.plugins.toAnthropicFormat(allowedMcpTools);
 
         // Build knowledge graph context (async, but awaited for prompt)
         const graphContext = await knowledgeGraph.buildGraphContext(userId, userMessage);
@@ -974,6 +986,19 @@ export class OrbisAgent {
 
             try {
                 emit({ type: "tool.started", sessionId, toolName });
+
+                // Block MCP tools that don't belong to this user
+                if (toolName.startsWith("mcp_") && this.mcpManager) {
+                    const userMcpTools = new Set(this.mcpManager.getToolsForUser(userId).map(t => t.name));
+                    if (!userMcpTools.has(toolName)) {
+                        return {
+                            type: "tool_result",
+                            tool_use_id: toolId,
+                            content: `Blocked: MCP tool "${toolName}" is not available for this user`,
+                            is_error: true,
+                        };
+                    }
+                }
 
                 // Security check (adaptive or base)
                 const toolDef = this.plugins.getTool(toolName);
