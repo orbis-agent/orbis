@@ -307,6 +307,15 @@ export type OrbisEvent =
     | { type: "provider.circuit_close"; provider: string }
     | { type: "provider.retry"; provider: string; attempt: number; error: string }
     | { type: "provider.exhausted"; providers: string[]; lastError: string }
+    // ─── Decision Ledger ──────────────────────────────────
+    | { type: "ledger.entry.created"; sessionId: string; userId: string; ledgerId: string; triggerType: string; toolCount: number; iterationCount: number }
+    | { type: "ledger.chain.verified"; sessionId: string; valid: boolean; totalEntries: number }
+    | { type: "ledger.rollback.initiated"; sessionId: string; ledgerId: string; userId: string }
+    | { type: "ledger.rollback.completed"; sessionId: string; ledgerId: string; status: string }
+    // ─── Adaptive Security ──────────────────────────────
+    | { type: "security.trust.updated"; userId: string; toolCategory: string; trustScore: number; mode: string }
+    | { type: "security.auto_approved"; sessionId: string; userId: string; toolName: string; trustScore: number }
+    | { type: "security.mode.changed"; userId: string; toolCategory: string; oldMode: string; newMode: string }
     // ─── Plugin lifecycle ───────────────────────────────
     | { type: "plugin.registered"; pluginName: string; toolCount: number }
     | { type: "plugin.error"; pluginName: string; toolName: string; error: string };

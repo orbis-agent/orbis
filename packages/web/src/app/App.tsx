@@ -16,6 +16,7 @@ const DealsPage = lazy(() => import("../pages/DealsPage.js").then(m => ({ defaul
 const SettingsPage = lazy(() => import("../pages/SettingsPage.js").then(m => ({ default: m.SettingsPage })));
 const HelpPage = lazy(() => import("../pages/HelpPage.js").then(m => ({ default: m.HelpPage })));
 const GenomePage = lazy(() => import("../pages/GenomePage.js").then(m => ({ default: m.GenomePage })));
+const LedgerPage = lazy(() => import("../pages/LedgerPage.js").then(m => ({ default: m.LedgerPage })));
 
 export function App() {
     const [view, setView] = useState<View>("agent");
@@ -76,6 +77,7 @@ export function App() {
                     {view === "invoices" && <InvoicesPage />}
                     {view === "deals" && <DealsPage />}
                     {view === "genome" && <GenomePage />}
+                    {view === "ledger" && <LedgerPage />}
                     {view === "settings" && <SettingsPage />}
                     {view === "help" && <HelpPage />}
                 </Suspense>

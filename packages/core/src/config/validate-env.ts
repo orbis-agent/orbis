@@ -52,6 +52,8 @@ const OPTIONAL_FEATURES: OptionalFeature[] = [
     { name: "proofs", envVar: "EXECUTION_PROOFS_ENABLED", label: "Execution proofs (audit chain)" },
     { name: "sentinel", envVar: "SENTINEL_ENABLED", label: "Context sentinel (24/7 awareness)" },
     { name: "agentProtocol", envVar: "AGENT_API_KEY", label: "Agent protocol (A2A)" },
+    { name: "decisionLedger", envVar: "DECISION_LEDGER_ENABLED", label: "Decision ledger (audit chain)" },
+    { name: "adaptiveSecurity", envVar: "ADAPTIVE_SECURITY_ENABLED", label: "Adaptive security (trust-based)" },
 ];
 
 // ─── Box-drawing helpers ─────────────────────────────────

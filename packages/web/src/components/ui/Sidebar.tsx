@@ -6,7 +6,7 @@
 
 import React from "react";
 
-export type View = "agent" | "dashboard" | "contacts" | "calendar" | "invoices" | "deals" | "genome" | "settings" | "help";
+export type View = "agent" | "dashboard" | "contacts" | "calendar" | "invoices" | "deals" | "genome" | "ledger" | "settings" | "help";
 
 interface SidebarProps {
     currentView: View;
@@ -23,6 +23,7 @@ const NAV_ITEMS: { view: View; label: string; icon: string }[] = [
     { view: "invoices", label: "Invoices", icon: "\u2263" },    // ≣
     { view: "deals", label: "Deals", icon: "\u2605" },          // ★
     { view: "genome", label: "Genome", icon: "\u2622" },        // ☢ (DNA-like)
+    { view: "ledger", label: "Ledger", icon: "\u26D3" },        // ⛓ (chain)
     { view: "settings", label: "Ajustes", icon: "\u2699" },    // ⚙
     { view: "help", label: "Help", icon: "?" },
 ];

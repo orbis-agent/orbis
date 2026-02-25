@@ -36,6 +36,8 @@ import { eventBus } from "../events/event-bus.js";
 import { PromptGenome } from "../genome/prompt-genome.js";
 import { GenomeMutator } from "../genome/genome-mutator.js";
 import { ExecutionProofEngine } from "../security/execution-proofs.js";
+import { DecisionLedger } from "../ledger/decision-ledger.js";
+import { createHash } from "crypto";
 
 const agentLog = logger.child({ module: "agent" });
 
@@ -200,6 +202,7 @@ export class OrbisAgent {
     private genome?: PromptGenome;
     private genomeMutator?: GenomeMutator;
     private proofEngine?: ExecutionProofEngine;
+    private ledger?: DecisionLedger;
     /** Per-session desktop action tracking for visual verification guard */
     private desktopTrackers = new Map<string, DesktopActionTracker>();
 
@@ -210,6 +213,7 @@ export class OrbisAgent {
         private db: DatabaseClient,
         private knowledgeBase?: KnowledgeBaseManager,
         proofEngine?: ExecutionProofEngine,
+        ledger?: DecisionLedger,
     ) {
         this.cognitionConfig = loadCognitionConfig();
         this.reflectionEngine = new ReflectionEngine(provider, memory, this.cognitionConfig);
@@ -224,6 +228,9 @@ export class OrbisAgent {
 
         // Proof engine (optional — enabled via EXECUTION_PROOFS_ENABLED)
         this.proofEngine = proofEngine;
+
+        // Decision ledger (optional — enabled by default, disabled via DECISION_LEDGER_ENABLED=false)
+        this.ledger = ledger;
 
         // Prompt Genome (optional — enabled via GENOME_ENABLED)
         if (process.env.GENOME_ENABLED === "true") {
@@ -280,6 +287,11 @@ export class OrbisAgent {
     /** Get the GenomeMutator instance (for genome API route) */
     getGenomeMutator() {
         return this.genomeMutator;
+    }
+
+    /** Get the DecisionLedger instance (for ledger API route) */
+    getLedger() {
+        return this.ledger;
     }
 
     /**
@@ -365,6 +377,16 @@ export class OrbisAgent {
             agentLog.warn({ sessionId, detections: scanResult.detections }, "Prompt injection detected");
         }
 
+        // Decision Ledger: begin entry + record perception
+        const ledgerStartTime = Date.now();
+        const ledgerId = this.ledger?.beginEntry(userId, sessionId, "user_message", _channel) || null;
+        if (ledgerId && this.ledger) {
+            this.ledger.recordPerception(ledgerId, userMessage, {
+                safe: scanResult.safe,
+                detections: scanResult.detections || [],
+            }, !scanResult.safe);
+        }
+
         // Store user message (redact financial PII but keep emails/phones the agent needs)
         await this.storeMessage(sessionId, "user", redactPii(userMessage, "storage"));
 
@@ -409,12 +431,34 @@ export class OrbisAgent {
         // Build learned behaviors context (top meta-insights from self-improvement)
         const learnedBehaviors = await this.buildLearnedBehaviors(userId);
 
+        // Decision Ledger: record context layers
+        if (ledgerId && this.ledger) {
+            const contextBuildMs = Date.now() - ledgerStartTime;
+            this.ledger.recordContext(ledgerId, {
+                memory: memoryContext.length,
+                graph: graphContext.length,
+                knowledgeBase: knowledgeBaseContext.length,
+                workspace: workspaceContext.length,
+                learnedBehaviors: learnedBehaviors.length,
+            }, contextBuildMs);
+        }
+
         // Check if the message needs autonomous planning
         const toolNames = pluginTools.map((t: any) => t.name as string);
         const plan = planner.shouldPlan(userMessage)
             ? await planner.createPlan(userMessage, toolNames)
             : null;
         const planContext = plan ? planner.formatPlanForPrompt(plan) : "";
+
+        // Decision Ledger: record intention
+        if (ledgerId && this.ledger) {
+            this.ledger.recordIntention(
+                ledgerId,
+                !!plan,
+                plan?.goal,
+                plan?.steps?.length,
+            );
+        }
 
         // Add built-in tools (skills, memory, scripts)
         const tools = [...pluginTools, LOAD_SKILL_TOOL, CREATE_SKILL_TOOL, LIST_ACTIVE_SKILLS_TOOL, SAVE_MEMORY_TOOL, RUN_SCRIPT_TOOL, QUERY_KB_TOOL];
@@ -442,6 +486,17 @@ export class OrbisAgent {
             visionEnabled: !!visionFrame,
             genomeContext: this.genome ? { model: this.provider.model, userId } : undefined,
         });
+
+        // Decision Ledger: record policy (genome alleles, skills, prompt hash)
+        if (ledgerId && this.ledger) {
+            const allelesObj: Record<string, string> = {};
+            for (const [gene, variant] of activeAlleles) {
+                allelesObj[gene] = variant;
+            }
+            const skillNames = sessionSkills ? Array.from(sessionSkills.keys()) : [];
+            const promptHash = createHash("sha256").update(systemPrompt).digest("hex").substring(0, 16);
+            this.ledger.recordPolicy(ledgerId, allelesObj, skillNames, promptHash);
+        }
 
         // Build message array with context compaction
         const messages = await this.buildMessages(sessionId, history, visionFrame);
@@ -490,7 +545,7 @@ export class OrbisAgent {
 
                     // Execute tool calls in parallel when possible
                     const toolResults = await this.executeToolCalls(
-                        toolCalls, sessionId, userId, emit,
+                        toolCalls, sessionId, userId, emit, ledgerId,
                     );
 
                     // Track tool calls for evaluation (Layer 3)
@@ -524,6 +579,24 @@ export class OrbisAgent {
             agentLog.error({ sessionId, err }, "Failed to store assistant response");
         });
 
+        // Decision Ledger: record execution + outcome + finalize
+        if (ledgerId && this.ledger) {
+            const totalDurationMs = Date.now() - ledgerStartTime;
+            this.ledger.recordExecution(ledgerId, iteration, iteration, {}, totalDurationMs, !!lastThinking);
+            this.ledger.recordOutcome(ledgerId, finalResponse.length);
+
+            const entry = this.ledger.finalizeEntry(ledgerId);
+            if (entry) {
+                emit({
+                    type: "ledger.entry.created",
+                    sessionId, userId, ledgerId,
+                    triggerType: "user_message",
+                    toolCount: entry.toolCalls.length,
+                    iterationCount: entry.iterationCount,
+                });
+            }
+        }
+
         // Fire-and-forget: Self-Evaluation (Layer 3) — uses per-request instance
         // Result is also used for genome performance recording (no duplicate calls)
         if (allToolCalls.length > 0) {
@@ -536,6 +609,11 @@ export class OrbisAgent {
                         sessionId, userId,
                         score: result.score, taskType: result.taskType,
                     });
+
+                    // Decision Ledger: update evaluation score
+                    if (ledgerId && this.ledger) {
+                        this.ledger.updateEvaluationScore(ledgerId, result.score, result.taskType);
+                    }
 
                     // Genome performance recording — update prompt fitness with context
                     if (this.genome && activeAlleles.size > 0) {
@@ -803,6 +881,7 @@ export class OrbisAgent {
         sessionId: string,
         userId: string,
         emit: (event: OrbisEvent) => void,
+        ledgerId?: string | null,
     ): Promise<LLMContentBlock[]> {
         // Separate built-in tools from plugin tools
         const builtInCalls: LLMContentBlock[] = [];
@@ -900,6 +979,17 @@ export class OrbisAgent {
                 const toolDef = this.plugins.getTool(toolName);
                 if (toolDef) {
                     const check = await this.security.checkTool(toolDef, toolArgs);
+
+                    // Decision Ledger: record security check
+                    if (ledgerId && this.ledger) {
+                        this.ledger.recordSecurityCheck(ledgerId, {
+                            toolName,
+                            riskLevel: toolDef.riskLevel,
+                            allowed: check.allowed,
+                            reason: check.reason,
+                        });
+                    }
+
                     if (!check.allowed) {
                         await this.auditLog(userId, sessionId, toolName, toolArgs, null, toolDef.riskLevel, false, check.reason).catch(() => {});
                         return {
@@ -941,6 +1031,17 @@ export class OrbisAgent {
                         toolDef?.riskLevel || "low",
                         durationMs,
                     );
+                }
+
+                // Decision Ledger: record tool call
+                if (ledgerId && this.ledger) {
+                    this.ledger.recordToolCall(ledgerId, {
+                        name: toolName,
+                        riskLevel: toolDef?.riskLevel || "low",
+                        approved: true,
+                        durationMs,
+                        success: result.success,
+                    });
                 }
 
                 emit({ type: "tool.completed", sessionId, toolName, result });

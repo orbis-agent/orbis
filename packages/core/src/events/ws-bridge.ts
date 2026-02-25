@@ -60,6 +60,15 @@ const WS_BRIDGED_EVENTS = new Set<string>([
     "provider.circuit_open",
     "provider.circuit_close",
     "provider.exhausted",
+    // New: Decision Ledger
+    "ledger.entry.created",
+    "ledger.chain.verified",
+    "ledger.rollback.initiated",
+    "ledger.rollback.completed",
+    // New: Adaptive Security
+    "security.trust.updated",
+    "security.auto_approved",
+    "security.mode.changed",
 ]);
 
 /**

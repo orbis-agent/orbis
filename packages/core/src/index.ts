@@ -50,3 +50,9 @@ export { GeneSplicer } from "./genome/gene-splicer.js";
 export { ExecutionProofEngine } from "./security/execution-proofs.js";
 export { ContextSentinel } from "./sentinel/context-sentinel.js";
 export { AgentClient } from "./agent/agent-client.js";
+
+// ─── Decision Ledger + Adaptive Security ────────────────
+export { DecisionLedger } from "./ledger/decision-ledger.js";
+export type { LedgerEntry, LedgerVerification, LedgerStats, ToolCallEntry, SecurityCheckEntry } from "./ledger/decision-ledger.js";
+export { AdaptiveSecurityGate } from "./security/adaptive-gate.js";
+export type { SecurityMode, TrustProfile, SecurityDecision, AdaptiveCheckResult } from "./security/adaptive-gate.js";

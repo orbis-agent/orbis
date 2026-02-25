@@ -44,8 +44,12 @@ import { createProofsRouter } from "./routes/proofs.js";
 import { createAgentProtocolRouter } from "./routes/agent-protocol.js";
 import { ContextSentinel } from "./sentinel/context-sentinel.js";
 import { createGenomeRouter } from "./routes/genome.js";
+import { createLedgerRouter } from "./routes/ledger.js";
 import { ABTestingEngine } from "./genome/ab-testing.js";
 import { GeneSplicer } from "./genome/gene-splicer.js";
+import { DecisionLedger } from "./ledger/decision-ledger.js";
+import { AdaptiveSecurityGate } from "./security/adaptive-gate.js";
+import { SecurityGate } from "./security/gate.js";
 
 const REFRESH_TOKEN_COOKIE = "orbis_rt";
 const REFRESH_TOKEN_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -274,8 +278,21 @@ export async function createServer() {
         log.info("Execution proof engine enabled");
     }
 
+    // ─── Decision Ledger (enabled by default) ──────────
+    const ledger = new DecisionLedger(db);
+    if (ledger.isEnabled()) {
+        log.info("Decision ledger enabled");
+    }
+
+    // ─── Adaptive Security Gate (enabled by default) ───
+    const baseSecurityGate = new SecurityGate();
+    const adaptiveGate = new AdaptiveSecurityGate(db, baseSecurityGate, ledger);
+    if (adaptiveGate.isEnabled()) {
+        log.info("Adaptive security gate enabled");
+    }
+
     const knowledgeBase = new KnowledgeBaseManager(db);
-    const agent = new OrbisAgent(provider, memory, plugins, db, knowledgeBase, proofEngine);
+    const agent = new OrbisAgent(provider, memory, plugins, db, knowledgeBase, proofEngine, ledger);
 
     // ─── CRM Routes ────────────────────────────────────
     const crmRouter = createCrmRouter(db);
@@ -285,6 +302,12 @@ export async function createServer() {
     if (proofEngine) {
         const proofsRouter = createProofsRouter(proofEngine);
         app.use("/api/proofs", requireAuth, proofsRouter);
+    }
+
+    // ─── Ledger Routes ─────────────────────────────────
+    if (ledger.isEnabled()) {
+        const ledgerRouter = createLedgerRouter(ledger, adaptiveGate);
+        app.use("/api/ledger", requireAuth, ledgerRouter);
     }
 
     // ─── Agent Protocol A2A (optional) ─────────────────
@@ -1605,6 +1628,9 @@ export async function createServer() {
 
         // Flush execution proofs buffer
         if (proofEngine) await proofEngine.shutdown().catch(() => {});
+
+        // Flush decision ledger buffer
+        if (ledger.isEnabled()) await ledger.shutdown().catch(() => {});
 
         // Close WebSocket connections
         for (const [, sockets] of clients) {
