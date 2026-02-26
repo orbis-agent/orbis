@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="icon/Ilustración_sin_título.jpg" alt="Orbis" width="180" />
+  <img src="icon/logo.jpg" alt="Orbis" width="180" />
 </p>
 
 <h1 align="center">Orbis</h1>
@@ -123,7 +123,7 @@ The interactive wizard handles everything:
 4. **Channels** — Web, Voice, WhatsApp, Discord, Slack, Telegram
 5. **Cognition** — enable thinking, reflection, knowledge graphs, planning
 6. **Database** — Docker (automatic) or external PostgreSQL
-7. **Admin account** — email + password
+7. **Owner account** — email + password (single-tenant, one owner per instance)
 8. **Agent personalization** — name, tone, language, custom instructions
 
 After setup:
@@ -435,7 +435,7 @@ Security in Orbis is **on by default** — not an afterthought. Multiple layers 
 
 - **PBKDF2-SHA512** password hashing with 100,000 iterations
 - **JWT dual-token pattern**: short-lived access tokens (in memory only, immune to XSS) + long-lived refresh tokens (httpOnly cookies, immune to XSS)
-- **Role-based access control**: `user` and `admin` roles enforced at the middleware level
+- **Single-tenant architecture**: One owner per instance, registration closed after first user
 - **WebSocket authentication**: token verified via first message (never in URL)
 - **Automatic token refresh**: 5 minutes before expiry, with mutex to prevent race conditions
 
