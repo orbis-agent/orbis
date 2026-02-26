@@ -148,7 +148,7 @@ export class DNAFingerprinter {
         const defaultDNA: UserDNA = {
             userId,
             traits: {
-                communicationStyle: "professional",
+                communicationStyle: "formal",
                 verbosity: "balanced",
                 tone: "friendly",
                 preferredTools: [],

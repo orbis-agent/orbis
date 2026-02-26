@@ -216,7 +216,7 @@ export class LayeredGenome {
         this.invalidateCache();
 
         // Log mutation
-        await this.logMutation(layer, gene, variant, "targeted", parentVariant, sandboxScore);
+        await this.logMutation(layer, gene, variant, "targeted", parentVariant, sandboxScore ?? null);
 
         // Emit mutation event
         eventBus.emit({
@@ -326,6 +326,38 @@ export class LayeredGenome {
             immuneEnabled: row.immune_enabled,
             epsilonExplore: parseFloat(row.epsilon_explore),
         };
+    }
+
+    /**
+     * Get genome state for API/UI
+     */
+    async getGenomeState(): Promise<{
+        layers: {
+            [key: number]: Array<{ gene: string; variants: Array<{ variant: string; fitness: number; status: string }> }>;
+        };
+    }> {
+        const state: any = { layers: {} };
+
+        for (const layer of [0, 1, 2] as const) {
+            const genes = this.listGenesForLayer(layer);
+            const layerData = [];
+
+            for (const gene of genes) {
+                const alleles = await this.getActiveAlleles(layer, gene);
+                layerData.push({
+                    gene,
+                    variants: alleles.map(a => ({
+                        variant: a.variant,
+                        fitness: a.fitness,
+                        status: a.status,
+                    })),
+                });
+            }
+
+            state.layers[layer] = layerData;
+        }
+
+        return state;
     }
 
     /**

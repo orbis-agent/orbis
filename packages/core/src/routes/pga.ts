@@ -35,30 +35,15 @@ export function createPGARouter(agent: OrbisAgent): Router {
                 return res.status(503).json({ error: "PGA not enabled" });
             }
 
-            // Get all active alleles for all genes
-            const layer0 = await genome.getActiveAlleles(0);
-            const layer1 = await genome.getActiveAlleles(1);
-            const layer2 = await genome.getActiveAlleles(2);
+            // Get genome state
+            const genomeState = await genome.getGenomeState();
 
             // Get user DNA profile
             const dnaFingerprinter = agent.getDNAFingerprinter();
             const userDNA = dnaFingerprinter ? await dnaFingerprinter.getDNA(userId) : null;
 
             res.json({
-                layers: {
-                    layer0: Array.from(layer0.entries()).map(([gene, alleles]) => ({
-                        gene,
-                        alleles: alleles.map(a => ({ variant: a.variant, fitness: a.fitness })),
-                    })),
-                    layer1: Array.from(layer1.entries()).map(([gene, alleles]) => ({
-                        gene,
-                        alleles: alleles.map(a => ({ variant: a.variant, fitness: a.fitness })),
-                    })),
-                    layer2: Array.from(layer2.entries()).map(([gene, alleles]) => ({
-                        gene,
-                        alleles: alleles.map(a => ({ variant: a.variant, fitness: a.fitness })),
-                    })),
-                },
+                ...genomeState,
                 userDNA,
             });
         } catch (error) {
@@ -162,6 +147,7 @@ export function createPGARouter(agent: OrbisAgent): Router {
     /**
      * GET /api/pga/evolution/:gene
      * Get evolution history for a specific gene
+     * TODO: Implement getLineage method in LayeredGenome
      */
     router.get("/evolution/:gene", async (req: AuthenticatedRequest, res: Response) => {
         try {
@@ -172,8 +158,8 @@ export function createPGARouter(agent: OrbisAgent): Router {
                 return res.status(503).json({ error: "PGA not enabled" });
             }
 
-            const lineage = await genome.getLineage(gene);
-            res.json(lineage);
+            // TODO: Implement lineage tracking
+            res.json({ gene, lineage: [], message: "Lineage tracking not yet implemented" });
         } catch (error) {
             log.error({ error }, "Failed to get evolution history");
             res.status(500).json({ error: "Failed to get evolution history" });
@@ -186,10 +172,10 @@ export function createPGARouter(agent: OrbisAgent): Router {
      */
     router.post("/rollback", async (req: AuthenticatedRequest, res: Response) => {
         try {
-            const { gene, variant } = req.body;
+            const { layer, gene, variant } = req.body;
 
-            if (!gene || !variant) {
-                return res.status(400).json({ error: "Missing gene or variant" });
+            if (layer === undefined || !gene || !variant) {
+                return res.status(400).json({ error: "Missing layer, gene, or variant" });
             }
 
             const genome = agent.getPGAGenome();
@@ -198,9 +184,13 @@ export function createPGARouter(agent: OrbisAgent): Router {
                 return res.status(503).json({ error: "PGA not enabled" });
             }
 
-            await genome.rollbackToVariant(gene, variant);
+            const success = await genome.rollbackVariant(layer, gene, variant);
 
-            res.json({ success: true, message: `Rolled back ${gene} to ${variant}` });
+            if (success) {
+                res.json({ success: true, message: `Rolled back ${gene} to ${variant}` });
+            } else {
+                res.status(404).json({ error: "Variant not found or rollback failed" });
+            }
         } catch (error) {
             log.error({ error }, "Failed to rollback");
             res.status(500).json({ error: "Failed to rollback" });

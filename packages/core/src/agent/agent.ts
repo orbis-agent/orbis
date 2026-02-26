@@ -251,9 +251,11 @@ export class OrbisAgent {
 
         // PGA — Genomic Self-Evolving Prompts (enabled via PGA_ENABLED)
         if (process.env.PGA_ENABLED === "true") {
-            this.pgaGenome = new LayeredGenome(db);
+            // Need to create a default PromptGenome for backwards compatibility
+            const defaultGenome = new PromptGenome(db, { enabled: false });
+            this.pgaGenome = new LayeredGenome(db, defaultGenome);
             this.dnaFingerprinter = new DNAFingerprinter(db);
-            this.mutationOrchestrator = new MutationOrchestrator(db);
+            this.mutationOrchestrator = new MutationOrchestrator(db, provider);
             console.log("[PGA] 🧬 Genomic Self-Evolving Prompts activated (Luis Alfredo Velasquez Duran, 2025)");
         }
 

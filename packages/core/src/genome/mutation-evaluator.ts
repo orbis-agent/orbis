@@ -29,6 +29,7 @@ export interface TestResult {
 export interface SandboxResult {
     passed: boolean;
     fitnessImprovement: number;
+    reason?: string;
     details: {
         originalFitness: number;
         mutatedFitness: number;
@@ -117,9 +118,19 @@ export class MutationEvaluator {
 
         const passed = fitnessComparison.significantImprovement && securityCheck.passed;
 
+        let reason = "";
+        if (!passed) {
+            if (!securityCheck.passed) {
+                reason = `Security issues: ${securityCheck.issues.join(", ")}`;
+            } else if (!fitnessComparison.significantImprovement) {
+                reason = `Insufficient improvement: ${(fitnessComparison.improvement * 100).toFixed(1)}%`;
+            }
+        }
+
         return {
             passed,
             fitnessImprovement: fitnessComparison.improvement,
+            reason: reason || undefined,
             details: {
                 originalFitness: fitnessComparison.original,
                 mutatedFitness: fitnessComparison.mutated,
@@ -142,7 +153,6 @@ export class MutationEvaluator {
         for (const testCase of testCases) {
             try {
                 const options: ChatOptions = {
-                    model: "claude-haiku-4.5",
                     maxTokens: 500,
                     temperature: 0.2,
                 };

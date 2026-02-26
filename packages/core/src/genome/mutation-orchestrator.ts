@@ -10,7 +10,9 @@
  */
 
 import type { DatabaseClient } from "../db/client.js";
+import type { LLMProvider } from "../providers/factory.js";
 import { LayeredGenome } from "./layered-genome.js";
+import { PromptGenome } from "./prompt-genome.js";
 import { MutationEvaluator } from "./mutation-evaluator.js";
 import { MutationTriggers, type MutationProposal } from "./mutation-triggers.js";
 import { eventBus } from "../events/event-bus.js";
@@ -44,10 +46,12 @@ export class MutationOrchestrator {
 
     constructor(
         private db: DatabaseClient,
+        private provider: LLMProvider,
         config?: Partial<MutationConfig>,
     ) {
-        this.genome = new LayeredGenome(db);
-        this.evaluator = new MutationEvaluator(db);
+        const defaultGenome = new PromptGenome(db, { enabled: false });
+        this.genome = new LayeredGenome(db, defaultGenome);
+        this.evaluator = new MutationEvaluator(provider);
         this.triggers = new MutationTriggers(db);
 
         this.config = {
@@ -175,11 +179,15 @@ export class MutationOrchestrator {
         expectedImprovement?: number;
     }> {
         // Get current content
-        const currentVariant = await this.genome.selectAllele(proposal.gene, {
+        const currentVariant = await this.genome.selectAllele(proposal.layer, proposal.gene, {
             userId,
             model: "sonnet",
             taskType: "general",
         });
+
+        if (!currentVariant) {
+            throw new Error(`No active variant found for ${proposal.gene} in layer ${proposal.layer}`);
+        }
 
         const originalContent = currentVariant.content;
 
@@ -224,7 +232,7 @@ export class MutationOrchestrator {
             variant,
             originalContent,
             mutatedContent,
-            testCases: this.evaluator.getTestCases(proposal.gene),
+            testCases: undefined, // TODO: Add test case selection based on gene
             expectedImprovement: proposal.confidence * 0.1, // Rough estimate
         };
     }
@@ -246,8 +254,8 @@ export class MutationOrchestrator {
             proposal.gene,
             mutation.variant,
             mutation.mutatedContent,
-            0.5, // Initial fitness (will be updated by real usage)
-            `${proposal.reason} (confidence: ${proposal.confidence})`,
+            "default", // Parent variant
+            mutation.expectedImprovement, // Sandbox score
         );
 
         // Log mutation
@@ -330,9 +338,9 @@ export class MutationOrchestrator {
 
         // If negative feedback on Layer 2, trigger immediate mutation
         if (sentiment === "negative" && this.config.layer2Enabled) {
-            const proposals = await this.triggers.checkLayer2Triggers(userId);
+            const proposals = await this.triggers.checkTriggers(userId);
             const urgentProposals = proposals.filter(
-                p => p.priority === "critical" && p.gene === gene,
+                p => p.layer === 2 && p.priority === "critical" && p.gene === gene,
             );
 
             for (const proposal of urgentProposals) {
