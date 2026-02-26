@@ -35,6 +35,9 @@ import { logger } from "../logger.js";
 import { eventBus } from "../events/event-bus.js";
 import { PromptGenome } from "../genome/prompt-genome.js";
 import { GenomeMutator } from "../genome/genome-mutator.js";
+import { LayeredGenome } from "../genome/layered-genome.js";
+import { DNAFingerprinter } from "../genome/dna-fingerprinter.js";
+import { MutationOrchestrator } from "../genome/mutation-orchestrator.js";
 import { ExecutionProofEngine } from "../security/execution-proofs.js";
 import { DecisionLedger } from "../ledger/decision-ledger.js";
 import type { MCPClientManager } from "../mcp/client-manager.js";
@@ -201,6 +204,10 @@ export class OrbisAgent {
     private toolNeedDetector: ToolNeedDetector;
     private genome?: PromptGenome;
     private genomeMutator?: GenomeMutator;
+    // PGA — Genomic Self-Evolving Prompts (Luis Alfredo Velasquez Duran, 2025)
+    private pgaGenome?: LayeredGenome;
+    private dnaFingerprinter?: DNAFingerprinter;
+    private mutationOrchestrator?: MutationOrchestrator;
     private proofEngine?: ExecutionProofEngine;
     private ledger?: DecisionLedger;
     /** Per-session desktop action tracking for visual verification guard */
@@ -242,7 +249,15 @@ export class OrbisAgent {
             this.metaCognition.setGenomeMutator(this.genomeMutator);
         }
 
-        // Composer (with optional genome)
+        // PGA — Genomic Self-Evolving Prompts (enabled via PGA_ENABLED)
+        if (process.env.PGA_ENABLED === "true") {
+            this.pgaGenome = new LayeredGenome(db);
+            this.dnaFingerprinter = new DNAFingerprinter(db);
+            this.mutationOrchestrator = new MutationOrchestrator(db);
+            console.log("[PGA] 🧬 Genomic Self-Evolving Prompts activated (Luis Alfredo Velasquez Duran, 2025)");
+        }
+
+        // Composer (with optional genome or PGA)
         this.promptComposer = new PromptComposer(undefined, this.genome);
     }
 
@@ -300,6 +315,30 @@ export class OrbisAgent {
     /** Get the DecisionLedger instance (for ledger API route) */
     getLedger() {
         return this.ledger;
+    }
+
+    /** Get the PGA LayeredGenome instance */
+    getPGAGenome() {
+        return this.pgaGenome;
+    }
+
+    /** Get the DNAFingerprinter instance */
+    getDNAFingerprinter() {
+        return this.dnaFingerprinter;
+    }
+
+    /** Get the MutationOrchestrator instance */
+    getMutationOrchestrator() {
+        return this.mutationOrchestrator;
+    }
+
+    /** Run PGA mutation cycle (called by scheduler) */
+    async runPGAMutationCycle(userId?: string) {
+        if (!this.mutationOrchestrator) {
+            agentLog.warn("PGA not enabled — cannot run mutation cycle");
+            return [];
+        }
+        return this.mutationOrchestrator.runMutationCycle(userId);
     }
 
     /**
@@ -703,6 +742,30 @@ export class OrbisAgent {
                 allToolCalls, toolNames,
             ).catch((err) => {
                 agentLog.debug({ sessionId, err }, "Tool need detection failed");
+            });
+        }
+
+        // Fire-and-forget: PGA DNA Profiling — update user cognitive profile
+        if (this.dnaFingerprinter && allToolCalls.length > 0) {
+            evaluator.evaluate(
+                sessionId, userId, userMessage, finalResponse, allToolCalls,
+            ).then(async (result) => {
+                if (result && this.dnaFingerprinter) {
+                    this.dnaFingerprinter.updateDNA(userId, {
+                        userId,
+                        userMessage,
+                        assistantResponse: finalResponse,
+                        toolCalls: allToolCalls,
+                        score: result.score,
+                        userSatisfied: result.score >= 0.7,
+                        taskType: result.taskType,
+                        timestamp: new Date(),
+                    }).catch((err) => {
+                        agentLog.debug({ userId, err }, "PGA DNA profiling failed");
+                    });
+                }
+            }).catch((err) => {
+                agentLog.debug({ userId, err }, "PGA DNA profiling evaluation failed");
             });
         }
 
