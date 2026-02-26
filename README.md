@@ -39,6 +39,48 @@ Unlike cloud-based AI assistants, Orbis gives you full control: choose your LLM 
 
 ---
 
+## 🧬 PGA — Prompts Genómicos Autoevolutivos
+
+> **World-first innovation created by Luis Alfredo Velasquez Duran** (Germany, 2025)
+
+Orbis is the first AI agent in the world to use **Genomic Self-Evolving Prompts (PGA)**, a revolutionary system of continuous self-improvement inspired by biological evolution.
+
+### What is PGA?
+
+Unlike other AI agents that use static prompts, Orbis **evolves** its own instructions through a three-layer system:
+
+- **Layer 0: Immutable DNA** (Security & Ethics — never changes)
+- **Layer 1: Operative Genes** (Technical Skills — slow evolution)
+- **Layer 2: Epigenomes** (Preferences & Style — rapid evolution)
+
+Each interaction trains the agent, making it smarter, more precise, and more adapted to YOUR way of working.
+
+### The Evolution Process
+
+```
+Transcription → Variation → Simulation (Sandbox) → Selection
+```
+
+Before adopting any improvement, Orbis **tests it in a sandbox** to ensure it actually works better. This guarantees your agent never gets worse — only better.
+
+### Per-User Personalization
+
+Your Orbis is not the same as another user's Orbis. The system builds a unique **"User DNA"** that captures:
+- Your preferred communication style
+- Your most-used tools
+- Success/failure patterns specific to your domain
+- Temporal preferences (morning/evening workflows)
+
+**Result**: An agent that feels like it was designed specifically for you.
+
+**Learn more**: [PGA Technical Documentation](docs/concepts/pga.md)
+
+---
+
+**© 2025 Luis Alfredo Velasquez Duran — PGA is a unique innovation of Orbis.**
+
+---
+
 ## Features
 
 ### Channels & Interfaces
