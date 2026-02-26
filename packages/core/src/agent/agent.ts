@@ -417,9 +417,9 @@ export class OrbisAgent {
         // Build context with semantic memory recall
         const history = await this.getHistory(sessionId);
         const memoryContext = await this.memory.buildContext(userId, userMessage);
-        // Build tool list — filter MCP tools to only show this user's tools
+        // Build tool list — include all MCP tools
         const allowedMcpTools = this.mcpManager
-            ? new Set(this.mcpManager.getToolsForUser(userId).map(t => t.name))
+            ? new Set(this.mcpManager.getAllTools().map(t => t.name))
             : undefined;
         const pluginTools = this.plugins.toAnthropicFormat(allowedMcpTools);
 
@@ -986,19 +986,6 @@ export class OrbisAgent {
 
             try {
                 emit({ type: "tool.started", sessionId, toolName });
-
-                // Block MCP tools that don't belong to this user
-                if (toolName.startsWith("mcp_") && this.mcpManager) {
-                    const userMcpTools = new Set(this.mcpManager.getToolsForUser(userId).map(t => t.name));
-                    if (!userMcpTools.has(toolName)) {
-                        return {
-                            type: "tool_result",
-                            tool_use_id: toolId,
-                            content: `Blocked: MCP tool "${toolName}" is not available for this user`,
-                            is_error: true,
-                        };
-                    }
-                }
 
                 // Security check (adaptive or base)
                 const toolDef = this.plugins.getTool(toolName);

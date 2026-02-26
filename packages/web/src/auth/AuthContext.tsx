@@ -17,7 +17,6 @@ interface AuthUser {
     id: string;
     email: string;
     name: string | null;
-    role: string;
 }
 
 interface AuthContextValue {
@@ -25,7 +24,6 @@ interface AuthContextValue {
     isAuthenticated: boolean;
     isLoading: boolean;
     login: (email: string, password: string) => Promise<void>;
-    register: (email: string, password: string, name: string) => Promise<void>;
     logout: () => Promise<void>;
 }
 
@@ -121,17 +119,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         scheduleRefresh(result.tokens.expiresIn);
     }, [scheduleRefresh]);
 
-    const register = useCallback(async (email: string, password: string, name: string) => {
-        // Register the account
-        await apiFetch("/api/auth/register", {
-            method: "POST",
-            body: { email, password, name },
-        });
-
-        // Auto-login after registration
-        await login(email, password);
-    }, [login]);
-
     const logout = useCallback(async () => {
         try {
             await apiFetch("/api/auth/logout", { method: "POST" });
@@ -149,7 +136,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             isAuthenticated: !!user,
             isLoading,
             login,
-            register,
             logout,
         }}>
             {children}

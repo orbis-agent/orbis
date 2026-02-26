@@ -16,7 +16,7 @@ export { SecurityGate } from "./security/gate.js";
 export { LoginGuard } from "./security/login-guard.js";
 export { redactPii, containsPii } from "./security/pii-guard.js";
 export { scanUserInput, wrapUserContent, sanitizeToolOutput } from "./security/prompt-guard.js";
-export { AuthService, requireAuth, requireAdmin, validatePasswordComplexity } from "./auth/auth.js";
+export { AuthService, requireAuth, validatePasswordComplexity } from "./auth/auth.js";
 export type { AuthUser, TokenPair, AuthenticatedRequest } from "./auth/auth.js";
 export { loadSkill, listSkills, setSkillsDirectory } from "./skills/loader.js";
 export { PromptComposer } from "./prompts/composer.js";

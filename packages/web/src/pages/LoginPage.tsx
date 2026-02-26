@@ -12,11 +12,7 @@ import React, { useState } from "react";
 import { useAuth } from "../auth/AuthContext.js";
 import { ApiError } from "../auth/api.js";
 
-interface LoginPageProps {
-    onNavigateToRegister: () => void;
-}
-
-export function LoginPage({ onNavigateToRegister }: LoginPageProps) {
+export function LoginPage() {
     const { login } = useAuth();
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
@@ -65,7 +61,7 @@ export function LoginPage({ onNavigateToRegister }: LoginPageProps) {
                         style={{ width: 64, height: 64, borderRadius: 16, margin: "0 auto 16px", display: "block" }}
                     />
                     <h1 style={styles.title}>Orbis</h1>
-                    <p style={styles.subtitle}>Sign in to your account</p>
+                    <p style={styles.subtitle}>Sign in to Orbis</p>
                 </div>
 
                 {/* Error */}
@@ -116,18 +112,6 @@ export function LoginPage({ onNavigateToRegister }: LoginPageProps) {
                         {isSubmitting ? "Signing in..." : "Sign in"}
                     </button>
                 </form>
-
-                {/* Register link */}
-                <p style={styles.footer}>
-                    Don't have an account?{" "}
-                    <button
-                        onClick={onNavigateToRegister}
-                        style={styles.link}
-                        type="button"
-                    >
-                        Create one
-                    </button>
-                </p>
             </div>
         </div>
     );

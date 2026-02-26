@@ -26,7 +26,6 @@ const MAX_SERVERS_PER_USER = 10;
 
 export interface MCPServerConfig {
     id: string;
-    userId: string;
     name: string;
     transport: "stdio" | "http";
     command?: string;
@@ -110,11 +109,9 @@ export class MCPClientManager {
             await this.disconnect(config.id);
         }
 
-        // Check per-user limit
-        const userServerCount = Array.from(this.connections.values())
-            .filter(c => c.config.userId === config.userId).length;
-        if (userServerCount >= MAX_SERVERS_PER_USER) {
-            throw new Error(`Maximum ${MAX_SERVERS_PER_USER} MCP servers per user`);
+        // Check global limit
+        if (this.connections.size >= MAX_SERVERS_PER_USER) {
+            throw new Error(`Maximum ${MAX_SERVERS_PER_USER} MCP servers allowed`);
         }
 
         log.info({ serverId: config.id, name: config.name, transport: config.transport }, "Connecting to MCP server");
@@ -239,25 +236,12 @@ export class MCPClientManager {
     }
 
     /**
-     * Disconnect all servers for a user.
+     * Get all discovered tools from all connected MCP servers.
      */
-    async disconnectUser(userId: string): Promise<void> {
-        const userServers = Array.from(this.connections.entries())
-            .filter(([, conn]) => conn.config.userId === userId);
-        for (const [serverId] of userServers) {
-            await this.disconnect(serverId);
-        }
-    }
-
-    /**
-     * Get all discovered tools for a specific user.
-     */
-    getToolsForUser(userId: string): ToolDefinition[] {
+    getAllTools(): ToolDefinition[] {
         const tools: ToolDefinition[] = [];
         for (const conn of this.connections.values()) {
-            if (conn.config.userId === userId) {
-                tools.push(...conn.tools);
-            }
+            tools.push(...conn.tools);
         }
         return tools;
     }

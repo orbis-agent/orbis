@@ -23,15 +23,14 @@ export function createMcpRouter(
 ): Router {
     const router = Router();
 
-    // GET /api/mcp/servers — list all MCP servers for the user
+    // GET /api/mcp/servers — list all MCP servers
     router.get("/servers", async (req: AuthenticatedRequest, res) => {
         try {
             const result = await db.query(
                 `SELECT id, name, transport, command, args, url, enabled,
                         last_connected_at, last_error, tool_count, created_at, updated_at
-                 FROM mcp_servers WHERE user_id = $1
+                 FROM mcp_servers
                  ORDER BY created_at DESC`,
-                [req.userId!],
             );
 
             const servers = result.rows.map(row => ({
@@ -70,21 +69,19 @@ export function createMcpRouter(
 
             // Check server limit
             const countResult = await db.query(
-                "SELECT COUNT(*) as cnt FROM mcp_servers WHERE user_id = $1",
-                [req.userId!],
+                "SELECT COUNT(*) as cnt FROM mcp_servers",
             );
             if (parseInt(countResult.rows[0].cnt, 10) >= 10) {
-                res.status(400).json({ error: "Maximum 10 MCP servers per user" });
+                res.status(400).json({ error: "Maximum 10 MCP servers allowed" });
                 return;
             }
 
             // Insert into DB
             const insertResult = await db.query(
-                `INSERT INTO mcp_servers (user_id, name, transport, command, args, url, env_encrypted)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                `INSERT INTO mcp_servers (name, transport, command, args, url, env_encrypted)
+                 VALUES ($1, $2, $3, $4, $5, $6)
                  RETURNING id, name, transport, command, args, url, enabled, tool_count, created_at`,
                 [
-                    req.userId!,
                     name.trim(),
                     transport,
                     command || null,
@@ -99,7 +96,6 @@ export function createMcpRouter(
             // Try to connect immediately
             const config: MCPServerConfig = {
                 id: server.id,
-                userId: req.userId!,
                 name: server.name,
                 transport: server.transport,
                 command: server.command,
@@ -139,10 +135,10 @@ export function createMcpRouter(
             const serverId = String(req.params.id);
             const { name, transport, command, args, url, env, enabled } = req.body;
 
-            // Verify ownership
+            // Verify server exists
             const existing = await db.query(
-                "SELECT id, name FROM mcp_servers WHERE id = $1 AND user_id = $2",
-                [serverId, req.userId!],
+                "SELECT id, name FROM mcp_servers WHERE id = $1",
+                [serverId],
             );
             if (existing.rows.length === 0) {
                 res.status(404).json({ error: "Server not found" });
@@ -192,10 +188,10 @@ export function createMcpRouter(
         try {
             const serverId = String(req.params.id);
 
-            // Verify ownership
+            // Verify server exists
             const existing = await db.query(
-                "SELECT id, name FROM mcp_servers WHERE id = $1 AND user_id = $2",
-                [serverId, req.userId!],
+                "SELECT id, name FROM mcp_servers WHERE id = $1",
+                [serverId],
             );
             if (existing.rows.length === 0) {
                 res.status(404).json({ error: "Server not found" });
@@ -223,9 +219,9 @@ export function createMcpRouter(
             const serverId = String(req.params.id);
 
             const result = await db.query(
-                `SELECT id, user_id, name, transport, command, args, url, env_encrypted, enabled
-                 FROM mcp_servers WHERE id = $1 AND user_id = $2`,
-                [serverId, req.userId!],
+                `SELECT id, name, transport, command, args, url, env_encrypted, enabled
+                 FROM mcp_servers WHERE id = $1`,
+                [serverId],
             );
             if (result.rows.length === 0) {
                 res.status(404).json({ error: "Server not found" });
@@ -235,7 +231,6 @@ export function createMcpRouter(
             const row = result.rows[0];
             const config: MCPServerConfig = {
                 id: row.id,
-                userId: row.user_id,
                 name: row.name,
                 transport: row.transport,
                 command: row.command,
@@ -269,8 +264,8 @@ export function createMcpRouter(
             const serverId = String(req.params.id);
 
             const existing = await db.query(
-                "SELECT id, name FROM mcp_servers WHERE id = $1 AND user_id = $2",
-                [serverId, req.userId!],
+                "SELECT id, name FROM mcp_servers WHERE id = $1",
+                [serverId],
             );
             if (existing.rows.length === 0) {
                 res.status(404).json({ error: "Server not found" });
@@ -290,9 +285,9 @@ export function createMcpRouter(
         }
     });
 
-    // GET /api/mcp/tools — list all MCP tools for the user
+    // GET /api/mcp/tools — list all MCP tools
     router.get("/tools", (req: AuthenticatedRequest, res) => {
-        const tools = mcpManager.getToolsForUser(req.userId!);
+        const tools = mcpManager.getAllTools();
         res.json(tools.map(t => ({
             name: t.name,
             description: t.description,

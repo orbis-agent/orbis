@@ -366,13 +366,12 @@ export async function createServer() {
     // Load enabled MCP servers from DB and connect
     try {
         const enabledServers = await db.query(
-            "SELECT id, user_id, name, transport, command, args, url, env_encrypted, enabled FROM mcp_servers WHERE enabled = true",
+            "SELECT id, name, transport, command, args, url, env_encrypted, enabled FROM mcp_servers WHERE enabled = true",
         );
         for (const row of enabledServers.rows) {
             try {
                 await mcpManager.connect({
                     id: row.id,
-                    userId: row.user_id,
                     name: row.name,
                     transport: row.transport,
                     command: row.command,
@@ -703,21 +702,6 @@ export async function createServer() {
                             return;
                         }
 
-                        // Session ownership verification
-                        try {
-                            const sessResult = await db.query(
-                                "SELECT user_id FROM sessions WHERE id = $1",
-                                [sessionId],
-                            );
-                            if (sessResult.rows.length > 0 && sessResult.rows[0].user_id !== userId) {
-                                log.warn({ userId, sessionId }, "WebSocket session ownership mismatch");
-                                ws.close(4003, "Session access denied");
-                                return;
-                            }
-                        } catch {
-                            // Fail-open: if check fails, allow connection
-                        }
-
                         wsUserId = userId;
                         if (authTimeout) clearTimeout(authTimeout);
 
@@ -897,7 +881,9 @@ export async function createServer() {
             res.status(201).json(user);
         } catch (err) {
             const msg = (err as Error).message;
-            if (msg.includes("already registered")) {
+            if (msg.includes("Registration closed")) {
+                res.status(403).json({ error: msg });
+            } else if (msg.includes("already registered")) {
                 res.status(409).json({ error: msg });
             } else {
                 res.status(500).json(safeError(err));
@@ -1046,11 +1032,11 @@ export async function createServer() {
                          ORDER BY m.created_at ASC LIMIT 1
                         ) as first_message
                  FROM sessions s
-                 WHERE s.user_id = $1 AND s.status != 'cancelled'
+                 WHERE s.status != 'cancelled'
                    AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)
                  ORDER BY s.updated_at DESC
-                 LIMIT $2`,
-                [req.userId!, limit],
+                 LIMIT $1`,
+                [limit],
             );
 
             const sessions = result.rows.map((row: any) => {
@@ -1102,17 +1088,13 @@ export async function createServer() {
                 return;
             }
 
-            // Verify session exists and belongs to this user
+            // Verify session exists
             const session = await db.query(
-                "SELECT id, user_id FROM sessions WHERE id = $1",
+                "SELECT id FROM sessions WHERE id = $1",
                 [sessionId],
             );
             if (session.rows.length === 0) {
                 res.status(404).json({ error: "Session not found" });
-                return;
-            }
-            if (session.rows[0].user_id !== req.userId) {
-                res.status(403).json({ error: "Access denied" });
                 return;
             }
 
@@ -1191,7 +1173,7 @@ export async function createServer() {
 
     app.get("/api/memory", requireAuth, async (req: AuthenticatedRequest, res) => {
         try {
-            const memories = await memory.list(req.userId!);
+            const memories = await memory.list();
             res.json(memories);
         } catch (err) {
             res.status(500).json(safeError(err));
@@ -1205,7 +1187,7 @@ export async function createServer() {
                 res.status(400).json({ error: "Query parameter 'q' is required" });
                 return;
             }
-            const results = await memory.search(query, 10, req.userId!);
+            const results = await memory.search(query, 10);
             res.json(results);
         } catch (err) {
             res.status(500).json(safeError(err));
@@ -1234,7 +1216,7 @@ export async function createServer() {
 
     app.get("/api/knowledge", requireAuth, async (req: AuthenticatedRequest, res) => {
         try {
-            const docs = await knowledgeBase.listDocuments(req.userId!);
+            const docs = await knowledgeBase.listDocuments();
             res.json(docs);
         } catch (err) {
             res.status(500).json(safeError(err));
@@ -1265,7 +1247,7 @@ export async function createServer() {
 
     app.delete("/api/knowledge/:id", requireAuth, async (req: AuthenticatedRequest, res) => {
         try {
-            await knowledgeBase.deleteDocument(req.params.id as string, req.userId!);
+            await knowledgeBase.deleteDocument(req.params.id as string);
             res.json({ ok: true });
         } catch (err) {
             res.status(500).json(safeError(err));
@@ -1279,7 +1261,7 @@ export async function createServer() {
                 res.status(400).json({ error: "Query parameter 'q' is required" });
                 return;
             }
-            const results = await knowledgeBase.search(query, req.userId!);
+            const results = await knowledgeBase.search(query);
             res.json(results);
         } catch (err) {
             res.status(500).json(safeError(err));
@@ -1581,7 +1563,7 @@ export async function createServer() {
 
     app.get("/api/scheduler/tasks", requireAuth, async (req: AuthenticatedRequest, res) => {
         try {
-            const tasks = await scheduler.listTasks(req.userId!, req.query.status as string);
+            const tasks = await scheduler.listTasks(undefined, req.query.status as string);
             res.json(tasks);
         } catch (err) {
             res.status(500).json(safeError(err));
@@ -1590,7 +1572,7 @@ export async function createServer() {
 
     app.get("/api/scheduler/reminders", requireAuth, async (req: AuthenticatedRequest, res) => {
         try {
-            const reminders = await scheduler.listReminders(req.userId!);
+            const reminders = await scheduler.listReminders();
             res.json(reminders);
         } catch (err) {
             res.status(500).json(safeError(err));
@@ -1603,9 +1585,8 @@ export async function createServer() {
         try {
             const result = await db.query(
                 `SELECT id, category, type, title, body, severity, is_read, action_url, metadata, created_at
-                 FROM notifications WHERE user_id = $1
+                 FROM notifications
                  ORDER BY created_at DESC LIMIT 50`,
-                [req.userId!],
             );
             res.json(result.rows);
         } catch (err) {
@@ -1617,8 +1598,8 @@ export async function createServer() {
         try {
             const notificationId = req.params.id as string;
             await db.query(
-                "UPDATE notifications SET is_read = true WHERE id = $1 AND user_id = $2",
-                [notificationId, req.userId!],
+                "UPDATE notifications SET is_read = true WHERE id = $1",
+                [notificationId],
             );
             res.json({ message: "Marked as read" });
         } catch (err) {
@@ -1781,9 +1762,9 @@ export async function createServer() {
             const limit = Math.min(parseInt(req.query.limit as string || "50", 10), 100);
             const result = await db.query(
                 `SELECT id, tool_name, tool_input, risk_level, approved, error, duration_ms, created_at
-                 FROM audit_log WHERE user_id = $1
-                 ORDER BY created_at DESC LIMIT $2`,
-                [req.userId!, limit],
+                 FROM audit_log
+                 ORDER BY created_at DESC LIMIT $1`,
+                [limit],
             );
             res.json(result.rows);
         } catch (err) {

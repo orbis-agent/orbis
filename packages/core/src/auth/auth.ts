@@ -101,7 +101,6 @@ export interface AuthUser {
     id: string;
     email: string;
     name: string | null;
-    role: string;
 }
 
 export interface TokenPair {
@@ -113,9 +112,15 @@ export interface TokenPair {
 export class AuthService {
     constructor(private db: DatabaseClient) {}
 
-    /** Register a new user. First user automatically becomes admin. */
+    /** Register the owner account. Only allowed once — subsequent calls are rejected. */
     async register(email: string, password: string, name?: string): Promise<AuthUser> {
-        // Check if email already exists
+        // Single-tenant: only one owner allowed
+        const countResult = await this.db.query("SELECT COUNT(*) FROM users");
+        if (parseInt(countResult.rows[0].count) > 0) {
+            throw new Error("Registration closed. This instance already has an owner.");
+        }
+
+        // Check if email already exists (safety)
         const existing = await this.db.query(
             "SELECT id FROM users WHERE email = $1",
             [email.toLowerCase()],
@@ -124,25 +129,18 @@ export class AuthService {
             throw new Error("Email already registered");
         }
 
-        // First user gets admin role (standard pattern: first install = owner)
-        const countResult = await this.db.query("SELECT COUNT(*) FROM users");
-        const isFirstUser = parseInt(countResult.rows[0].count) === 0;
-        const role = isFirstUser ? "admin" : "user";
-
         const id = generateId("usr");
         const passwordHash = await hashPassword(password);
 
         await this.db.query(
             `INSERT INTO users (id, email, password_hash, name, role, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, NOW(), NOW())`,
-            [id, email.toLowerCase(), passwordHash, name || null, role],
+             VALUES ($1, $2, $3, $4, 'admin', NOW(), NOW())`,
+            [id, email.toLowerCase(), passwordHash, name || null],
         );
 
-        if (isFirstUser) {
-            console.log(`[AUTH] First user "${email}" registered as admin`);
-        }
+        console.log(`[AUTH] Owner "${email}" registered`);
 
-        return { id, email: email.toLowerCase(), name: name || null, role };
+        return { id, email: email.toLowerCase(), name: name || null };
     }
 
     /** Login and get access + refresh tokens */
@@ -168,7 +166,7 @@ export class AuthService {
 
         const tokens = await this.generateTokens(user.id);
         return {
-            user: { id: user.id, email: user.email, name: user.name, role: user.role },
+            user: { id: user.id, email: user.email, name: user.name },
             tokens,
         };
     }
@@ -215,23 +213,16 @@ export class AuthService {
     /** Get user by ID */
     async getUser(userId: string): Promise<AuthUser | null> {
         const result = await this.db.query(
-            "SELECT id, email, name, role FROM users WHERE id = $1 AND is_active = true",
+            "SELECT id, email, name FROM users WHERE id = $1 AND is_active = true",
             [userId],
         );
         if (result.rows.length === 0) return null;
         const u = result.rows[0];
-        return { id: u.id, email: u.email, name: u.name, role: u.role };
+        return { id: u.id, email: u.email, name: u.name };
     }
 
     private async generateTokens(userId: string): Promise<TokenPair> {
-        // Fetch role for inclusion in JWT
-        let role = "user";
-        try {
-            const roleResult = await this.db.query("SELECT role FROM users WHERE id = $1", [userId]);
-            if (roleResult.rows.length > 0) role = roleResult.rows[0].role;
-        } catch { /* default to user */ }
-
-        const accessToken = signJwt({ sub: userId, role, type: "access" }, ACCESS_TOKEN_TTL);
+        const accessToken = signJwt({ sub: userId, type: "access" }, ACCESS_TOKEN_TTL);
 
         const refreshTokenRaw = randomBytes(32).toString("hex");
         const refreshTokenHash = createHash("sha256").update(refreshTokenRaw).digest("hex");
@@ -256,7 +247,6 @@ export class AuthService {
 /** Extend Express Request with authenticated user info */
 export interface AuthenticatedRequest extends Request {
     userId?: string;
-    userRole?: string;
 }
 
 /** Middleware: require a valid JWT access token */
@@ -275,16 +265,6 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     }
 
     req.userId = payload.sub as string;
-    req.userRole = (payload.role as string) || "user";
-    next();
-}
-
-/** Middleware: require admin role (must be used after requireAuth) */
-export function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-    if (req.userRole !== "admin") {
-        res.status(403).json({ error: "Admin access required" });
-        return;
-    }
     next();
 }
 
