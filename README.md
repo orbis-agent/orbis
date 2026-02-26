@@ -505,6 +505,7 @@ Orbis uses a modular plugin system. Plugins are auto-discovered at startup — j
 | **Scheduler** | `schedule_task`, `schedule_list`, `schedule_cancel`, `reminder_set` | Cron job scheduling, recurring tasks, one-time reminders. Full cron expression syntax. |
 | **CRM** | `crm_create_contact`, `crm_update_contact`, `crm_list_deals`, `crm_log_activity` | Customer relationship management. Multi-provider support (HubSpot, Salesforce, custom). |
 | **Scraper** | `scrape_html`, `scrape_table`, `scrape_links`, `scrape_media` | Advanced web scraping with CSS selectors, JavaScript evaluation, and element interaction. |
+| **Office** | `excel_create`, `excel_set_cells`, `excel_add_sheet`, `excel_auto_fit`, `excel_merge_cells`, `excel_read` | Excel spreadsheet automation. Create workbooks, format cells, use formulas, manage multi-sheet files for data analysis and reporting. |
 
 ---
 

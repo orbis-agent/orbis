@@ -1,0 +1,22 @@
+{
+  "name": "@orbis/plugin-office",
+  "version": "0.1.0",
+  "description": "Excel spreadsheet automation plugin for data analysis and reporting",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@orbis/shared": "*",
+    "exceljs": "^4.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/pdfkit": "^0.13.4",
+    "typescript": "^5.6.0"
+  }
+}
