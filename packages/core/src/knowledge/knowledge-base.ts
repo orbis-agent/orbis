@@ -189,24 +189,28 @@ export class KnowledgeBaseManager {
     }
 
     /** Delete a document and all its chunks (CASCADE) */
-    async deleteDocument(docId: string, userId: string): Promise<void> {
-        const result = await this.db.query(
-            `DELETE FROM kb_documents WHERE id = $1 AND user_id = $2 RETURNING id`,
-            [docId, userId],
-        );
+    async deleteDocument(docId: string, userId?: string): Promise<void> {
+        const sql = userId
+            ? `DELETE FROM kb_documents WHERE id = $1 AND user_id = $2 RETURNING id`
+            : `DELETE FROM kb_documents WHERE id = $1 RETURNING id`;
+        const params = userId ? [docId, userId] : [docId];
+        const result = await this.db.query(sql, params);
         if (result.rows.length === 0) {
             throw new Error("Document not found");
         }
     }
 
-    /** List all documents for a user */
-    async listDocuments(userId: string): Promise<KBDocument[]> {
-        const result = await this.db.query(
-            `SELECT id, filename, mime_type, file_size, chunk_count, created_at
-             FROM kb_documents WHERE user_id = $1
-             ORDER BY created_at DESC`,
-            [userId],
-        );
+    /** List all documents */
+    async listDocuments(userId?: string): Promise<KBDocument[]> {
+        const sql = userId
+            ? `SELECT id, filename, mime_type, file_size, chunk_count, created_at
+               FROM kb_documents WHERE user_id = $1
+               ORDER BY created_at DESC`
+            : `SELECT id, filename, mime_type, file_size, chunk_count, created_at
+               FROM kb_documents
+               ORDER BY created_at DESC`;
+        const params = userId ? [userId] : [];
+        const result = await this.db.query(sql, params);
         return result.rows.map((r: any) => ({
             id: r.id,
             filename: r.filename,
@@ -221,24 +225,36 @@ export class KnowledgeBaseManager {
      * Hybrid semantic search across KB chunks.
      * Score = 0.7 * cosine_similarity + 0.3 * keyword_match
      */
-    async search(query: string, userId: string, limit: number = 5): Promise<KBChunk[]> {
+    async search(query: string, userId?: string, limit: number = 5): Promise<KBChunk[]> {
         const queryEmbedding = await generateEmbedding(query);
 
         if (queryEmbedding) {
-            const result = await this.db.query(
-                `SELECT id, document_id, chunk_index, content,
-                        CASE WHEN embedding IS NOT NULL
-                            THEN 0.7 * (1 - (embedding <=> $1::vector)) +
-                                 0.3 * CASE WHEN content ILIKE $2 THEN 1.0 ELSE 0.0 END
-                            ELSE CASE WHEN content ILIKE $2 THEN 0.5 ELSE 0.0 END
-                        END AS relevance
-                 FROM kb_chunks
-                 WHERE user_id = $3
-                   AND (embedding IS NOT NULL OR content ILIKE $2)
-                 ORDER BY relevance DESC
-                 LIMIT $4`,
-                [vectorToSql(queryEmbedding), `%${query}%`, userId, limit],
-            );
+            const sql = userId
+                ? `SELECT id, document_id, chunk_index, content,
+                          CASE WHEN embedding IS NOT NULL
+                              THEN 0.7 * (1 - (embedding <=> $1::vector)) +
+                                   0.3 * CASE WHEN content ILIKE $2 THEN 1.0 ELSE 0.0 END
+                              ELSE CASE WHEN content ILIKE $2 THEN 0.5 ELSE 0.0 END
+                          END AS relevance
+                   FROM kb_chunks
+                   WHERE user_id = $3
+                     AND (embedding IS NOT NULL OR content ILIKE $2)
+                   ORDER BY relevance DESC
+                   LIMIT $4`
+                : `SELECT id, document_id, chunk_index, content,
+                          CASE WHEN embedding IS NOT NULL
+                              THEN 0.7 * (1 - (embedding <=> $1::vector)) +
+                                   0.3 * CASE WHEN content ILIKE $2 THEN 1.0 ELSE 0.0 END
+                              ELSE CASE WHEN content ILIKE $2 THEN 0.5 ELSE 0.0 END
+                          END AS relevance
+                   FROM kb_chunks
+                   WHERE (embedding IS NOT NULL OR content ILIKE $2)
+                   ORDER BY relevance DESC
+                   LIMIT $3`;
+            const params = userId
+                ? [vectorToSql(queryEmbedding), `%${query}%`, userId, limit]
+                : [vectorToSql(queryEmbedding), `%${query}%`, limit];
+            const result = await this.db.query(sql, params);
 
             return result.rows
                 .filter((r: any) => r.relevance > 0.2)

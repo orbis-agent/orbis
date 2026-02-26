@@ -33,8 +33,8 @@ export function createCrmRouter(db: DatabaseClient): Router {
             const offset = parseInt(rawOffset as string || "0", 10);
 
             let sql = `SELECT id, name, email, phone, company, tags, status, source, notes, created_at, updated_at
-                       FROM contacts WHERE user_id = $1`;
-            const params: unknown[] = [req.userId!];
+                       FROM contacts WHERE 1=1`;
+            const params: unknown[] = [];
 
             if (search) {
                 params.push(`%${(search as string).toLowerCase()}%`);
@@ -52,8 +52,8 @@ export function createCrmRouter(db: DatabaseClient): Router {
             const result = await db.query(sql, params);
 
             // Total count for pagination
-            let countSql = `SELECT COUNT(*) FROM contacts WHERE user_id = $1`;
-            const countParams: unknown[] = [req.userId!];
+            let countSql = `SELECT COUNT(*) FROM contacts WHERE 1=1`;
+            const countParams: unknown[] = [];
             if (search) {
                 countParams.push(`%${(search as string).toLowerCase()}%`);
                 countSql += ` AND (LOWER(name) LIKE $${countParams.length} OR LOWER(email) LIKE $${countParams.length} OR LOWER(company) LIKE $${countParams.length})`;
@@ -80,7 +80,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
     router.get("/contacts/:id", async (req: AuthenticatedRequest, res) => {
         try {
             const contactResult = await db.query(
-                `SELECT * FROM contacts WHERE id = $1 AND user_id = $2`,
+                `SELECT * FROM contacts WHERE id = $1 `,
                 [req.params.id, req.userId!],
             );
             if (contactResult.rows.length === 0) {
@@ -92,15 +92,15 @@ export function createCrmRouter(db: DatabaseClient): Router {
 
             const [appointments, invoices, deals] = await Promise.all([
                 db.query(
-                    `SELECT id, title, start_at, end_at, status FROM appointments WHERE contact_id = $1 AND user_id = $2 ORDER BY start_at DESC LIMIT 10`,
+                    `SELECT id, title, start_at, end_at, status FROM appointments WHERE contact_id = $1  ORDER BY start_at DESC LIMIT 10`,
                     [req.params.id, req.userId!],
                 ),
                 db.query(
-                    `SELECT id, invoice_number, total, currency, status, due_date FROM invoices WHERE contact_id = $1 AND user_id = $2 ORDER BY created_at DESC LIMIT 10`,
+                    `SELECT id, invoice_number, total, currency, status, due_date FROM invoices WHERE contact_id = $1  ORDER BY created_at DESC LIMIT 10`,
                     [req.params.id, req.userId!],
                 ),
                 db.query(
-                    `SELECT id, title, value, stage FROM deals WHERE contact_id = $1 AND user_id = $2 ORDER BY created_at DESC LIMIT 10`,
+                    `SELECT id, title, value, stage FROM deals WHERE contact_id = $1  ORDER BY created_at DESC LIMIT 10`,
                     [req.params.id, req.userId!],
                 ),
             ]);
@@ -145,8 +145,8 @@ export function createCrmRouter(db: DatabaseClient): Router {
         try {
             const { name, email, phone, company, tags, status, notes } = req.body;
             const sets: string[] = [];
-            const values: unknown[] = [req.params.id, req.userId!];
-            let idx = 2;
+            const values: unknown[] = [req.params.id];
+            let idx = 1;
 
             if (name !== undefined) { sets.push(`name = $${++idx}`); values.push(name); }
             if (email !== undefined) { sets.push(`email = $${++idx}`); values.push(email); }
@@ -167,7 +167,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
             sets.push(`updated_at = NOW()`);
 
             const result = await db.query(
-                `UPDATE contacts SET ${sets.join(", ")} WHERE id = $1 AND user_id = $2 RETURNING *`,
+                `UPDATE contacts SET ${sets.join(", ")} WHERE id = $1  RETURNING *`,
                 values,
             );
 
@@ -186,8 +186,8 @@ export function createCrmRouter(db: DatabaseClient): Router {
     router.delete("/contacts/:id", async (req: AuthenticatedRequest, res) => {
         try {
             const result = await db.query(
-                `UPDATE contacts SET status = 'inactive', updated_at = NOW() WHERE id = $1 AND user_id = $2`,
-                [req.params.id, req.userId!],
+                `UPDATE contacts SET status = 'inactive', updated_at = NOW() WHERE id = $1`,
+                [req.params.id],
             );
             if ((result.rowCount || 0) === 0) {
                 res.status(404).json({ error: "Contact not found" });
@@ -210,7 +210,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
                        FROM appointments a
                        LEFT JOIN contacts c ON a.contact_id = c.id
                        WHERE a.user_id = $1`;
-            const params: unknown[] = [req.userId!];
+            const params: unknown[] = [];
 
             if (from) { params.push(new Date(from as string)); sql += ` AND a.start_at >= $${params.length}`; }
             if (to) { params.push(new Date(to as string)); sql += ` AND a.start_at <= $${params.length}`; }
@@ -254,8 +254,8 @@ export function createCrmRouter(db: DatabaseClient): Router {
         try {
             const { title, start_at, end_at, status, location, description } = req.body;
             const sets: string[] = [];
-            const values: unknown[] = [req.params.id, req.userId!];
-            let idx = 2;
+            const values: unknown[] = [req.params.id];
+            let idx = 1;
 
             if (title !== undefined) { sets.push(`title = $${++idx}`); values.push(title); }
             if (start_at !== undefined) { sets.push(`start_at = $${++idx}`); values.push(new Date(start_at)); }
@@ -272,7 +272,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
             sets.push(`updated_at = NOW()`);
 
             const result = await db.query(
-                `UPDATE appointments SET ${sets.join(", ")} WHERE id = $1 AND user_id = $2 RETURNING *`,
+                `UPDATE appointments SET ${sets.join(", ")} WHERE id = $1  RETURNING *`,
                 values,
             );
 
@@ -299,7 +299,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
                        FROM invoices i
                        LEFT JOIN contacts c ON i.contact_id = c.id
                        WHERE i.user_id = $1`;
-            const params: unknown[] = [req.userId!];
+            const params: unknown[] = [];
 
             if (status) { params.push(status); sql += ` AND i.status = $${params.length}`; }
             if (contact_id) { params.push(contact_id); sql += ` AND i.contact_id = $${params.length}`; }
@@ -324,7 +324,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
             const id = generateId("inv");
 
             // Generate invoice number
-            const countResult = await db.query(`SELECT COUNT(*) FROM invoices WHERE user_id = $1`, [req.userId!]);
+            const countResult = await db.query(`SELECT COUNT(*) FROM invoices WHERE 1=1`, [req.userId!]);
             const invoiceNumber = `INV-${String(parseInt(countResult.rows[0].count, 10) + 1).padStart(3, "0")}`;
 
             const processedItems = items.map((item: any) => ({
@@ -358,8 +358,8 @@ export function createCrmRouter(db: DatabaseClient): Router {
         try {
             const { status, notes } = req.body;
             const sets: string[] = [];
-            const values: unknown[] = [req.params.id, req.userId!];
-            let idx = 2;
+            const values: unknown[] = [req.params.id];
+            let idx = 1;
 
             if (status !== undefined) {
                 sets.push(`status = $${++idx}`); values.push(status);
@@ -375,7 +375,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
             sets.push(`updated_at = NOW()`);
 
             const result = await db.query(
-                `UPDATE invoices SET ${sets.join(", ")} WHERE id = $1 AND user_id = $2 RETURNING *`,
+                `UPDATE invoices SET ${sets.join(", ")} WHERE id = $1  RETURNING *`,
                 values,
             );
 
@@ -402,7 +402,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
                        FROM deals d
                        LEFT JOIN contacts c ON d.contact_id = c.id
                        WHERE d.user_id = $1`;
-            const params: unknown[] = [req.userId!];
+            const params: unknown[] = [];
 
             if (stage) { params.push(stage); sql += ` AND d.stage = $${params.length}`; }
 
@@ -442,8 +442,8 @@ export function createCrmRouter(db: DatabaseClient): Router {
         try {
             const { title, stage, value, expected_close, notes } = req.body;
             const sets: string[] = [];
-            const values: unknown[] = [req.params.id, req.userId!];
-            let idx = 2;
+            const values: unknown[] = [req.params.id];
+            let idx = 1;
 
             if (title !== undefined) { sets.push(`title = $${++idx}`); values.push(title); }
             if (stage !== undefined) { sets.push(`stage = $${++idx}`); values.push(stage); }
@@ -459,7 +459,7 @@ export function createCrmRouter(db: DatabaseClient): Router {
             sets.push(`updated_at = NOW()`);
 
             const result = await db.query(
-                `UPDATE deals SET ${sets.join(", ")} WHERE id = $1 AND user_id = $2 RETURNING *`,
+                `UPDATE deals SET ${sets.join(", ")} WHERE id = $1  RETURNING *`,
                 values,
             );
 
@@ -480,11 +480,11 @@ export function createCrmRouter(db: DatabaseClient): Router {
     router.get("/stats", async (req: AuthenticatedRequest, res) => {
         try {
             const [contacts, appointments, invoiceStats, dealStats, revenue] = await Promise.all([
-                db.query(`SELECT COUNT(*) FROM contacts WHERE user_id = $1 AND status != 'inactive'`, [req.userId!]),
-                db.query(`SELECT COUNT(*) FROM appointments WHERE user_id = $1 AND status = 'scheduled' AND start_at > NOW()`, [req.userId!]),
-                db.query(`SELECT status, COUNT(*)::int as count, COALESCE(SUM(total), 0)::float as total FROM invoices WHERE user_id = $1 GROUP BY status`, [req.userId!]),
-                db.query(`SELECT stage, COUNT(*)::int as count, COALESCE(SUM(value), 0)::float as total FROM deals WHERE user_id = $1 AND stage NOT IN ('won', 'lost') GROUP BY stage`, [req.userId!]),
-                db.query(`SELECT COALESCE(SUM(total), 0)::float as revenue FROM invoices WHERE user_id = $1 AND status = 'paid' AND paid_at >= date_trunc('month', NOW())`, [req.userId!]),
+                db.query(`SELECT COUNT(*) FROM contacts WHERE 1=1 AND status != 'inactive'`, [req.userId!]),
+                db.query(`SELECT COUNT(*) FROM appointments WHERE 1=1 AND status = 'scheduled' AND start_at > NOW()`, [req.userId!]),
+                db.query(`SELECT status, COUNT(*)::int as count, COALESCE(SUM(total), 0)::float as total FROM invoices WHERE 1=1 GROUP BY status`, [req.userId!]),
+                db.query(`SELECT stage, COUNT(*)::int as count, COALESCE(SUM(value), 0)::float as total FROM deals WHERE 1=1 AND stage NOT IN ('won', 'lost') GROUP BY stage`, [req.userId!]),
+                db.query(`SELECT COALESCE(SUM(total), 0)::float as revenue FROM invoices WHERE 1=1 AND status = 'paid' AND paid_at >= date_trunc('month', NOW())`, [req.userId!]),
             ]);
 
             const invoices: Record<string, { count: number; total: number }> = {};

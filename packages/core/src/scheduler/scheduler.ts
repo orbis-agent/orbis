@@ -139,9 +139,13 @@ export class Scheduler {
         };
     }
 
-    async listTasks(userId: string, status?: string): Promise<ScheduledTask[]> {
-        let sql = `SELECT * FROM scheduled_tasks WHERE user_id = $1`;
-        const params: unknown[] = [userId];
+    async listTasks(userId?: string, status?: string): Promise<ScheduledTask[]> {
+        let sql = `SELECT * FROM scheduled_tasks WHERE 1=1`;
+        const params: unknown[] = [];
+        if (userId) {
+            params.push(userId);
+            sql += ` AND user_id = $${params.length}`;
+        }
         if (status) {
             params.push(status);
             sql += ` AND status = $${params.length}`;
@@ -202,12 +206,21 @@ export class Scheduler {
         };
     }
 
-    async listReminders(userId: string, includeCompleted = false): Promise<Reminder[]> {
-        const sql = includeCompleted
-            ? `SELECT * FROM reminders WHERE user_id = $1 ORDER BY remind_at ASC LIMIT 50`
-            : `SELECT * FROM reminders WHERE user_id = $1 AND is_completed = false ORDER BY remind_at ASC LIMIT 50`;
+    async listReminders(userId?: string, includeCompleted = false): Promise<Reminder[]> {
+        let sql: string;
+        const params: unknown[] = [];
+        if (userId) {
+            sql = includeCompleted
+                ? `SELECT * FROM reminders WHERE user_id = $1 ORDER BY remind_at ASC LIMIT 50`
+                : `SELECT * FROM reminders WHERE user_id = $1 AND is_completed = false ORDER BY remind_at ASC LIMIT 50`;
+            params.push(userId);
+        } else {
+            sql = includeCompleted
+                ? `SELECT * FROM reminders ORDER BY remind_at ASC LIMIT 50`
+                : `SELECT * FROM reminders WHERE is_completed = false ORDER BY remind_at ASC LIMIT 50`;
+        }
 
-        const result = await this.db.query(sql, [userId]);
+        const result = await this.db.query(sql, params);
         return result.rows.map(this.rowToReminder);
     }
 

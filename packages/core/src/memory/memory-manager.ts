@@ -153,19 +153,29 @@ export class MemoryManager implements MemoryStore {
      * Semantic recall: find memories most relevant to a given context.
      * Used by the agent to auto-inject relevant memories into conversations.
      */
-    async recall(context: string, userId: string, limit: number = 5): Promise<Memory[]> {
+    async recall(context: string, userId?: string, limit: number = 5): Promise<Memory[]> {
         const embedding = await generateEmbedding(context);
         if (!embedding) return [];
 
-        const result = await this.db.query(
-            `SELECT key, content, category, created_at, updated_at, access_count,
-                    1 - (embedding <=> $1::vector) AS similarity
-             FROM memories
-             WHERE user_id = $2 AND embedding IS NOT NULL
-             ORDER BY embedding <=> $1::vector
-             LIMIT $3`,
-            [vectorToSql(embedding), userId, limit],
-        );
+        const sql = userId
+            ? `SELECT key, content, category, created_at, updated_at, access_count,
+                      1 - (embedding <=> $1::vector) AS similarity
+               FROM memories
+               WHERE user_id = $2 AND embedding IS NOT NULL
+               ORDER BY embedding <=> $1::vector
+               LIMIT $3`
+            : `SELECT key, content, category, created_at, updated_at, access_count,
+                      1 - (embedding <=> $1::vector) AS similarity
+               FROM memories
+               WHERE embedding IS NOT NULL
+               ORDER BY embedding <=> $1::vector
+               LIMIT $2`;
+
+        const params = userId
+            ? [vectorToSql(embedding), userId, limit]
+            : [vectorToSql(embedding), limit];
+
+        const result = await this.db.query(sql, params);
 
         // Only return memories with > 0.3 similarity
         return result.rows
