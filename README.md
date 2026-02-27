@@ -178,12 +178,25 @@ Open **http://localhost:3002**, log in, and start chatting with your agent.
 
 ### Option B: Clone and setup
 
+**One command setup** — handles everything automatically:
+
 ```bash
 git clone https://github.com/orbis-agent/orbis.git
-cd orbis
-bash setup.sh
+cd orbis && npm run onboard
+```
+
+The onboarding script automatically:
+- ✅ Starts PostgreSQL database (Docker) if not running
+- ✅ Creates your owner account with secure password
+- ✅ Configures agent personalization (name, tone, language)
+- ✅ Provides next steps to start using Orbis
+
+After onboarding, start Orbis:
+```bash
 npm run dev
 ```
+
+Open **http://localhost:3002** and log in with your credentials.
 
 ---
 
@@ -191,8 +204,9 @@ npm run dev
 
 | Method | Command | Best For |
 |--------|---------|----------|
-| **Interactive** (recommended) | `bash setup.sh` | First-time setup with full customization |
-| **Quick** | `bash setup.sh --quick` | Fast setup — defaults + just asks for API key |
+| **Automatic Onboarding** (recommended) | `npm run onboard` | One command — starts DB, creates account, zero config |
+| **Interactive Setup** | `bash setup.sh` | Full customization with wizard (channels, cognition, email) |
+| **Quick Setup** | `bash setup.sh --quick` | Fast setup — defaults + just asks for API key |
 | **Docker-only** | `bash setup.sh --docker` | Production deployment, no local Node.js needed |
 | **Full Docker** | `docker compose up -d --build` | When `.env` is already configured |
 
