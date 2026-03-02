@@ -152,21 +152,28 @@ Your Orbis is not the same as another user's Orbis. The system builds a unique *
 
 **Prerequisites:** [Node.js 20+](https://nodejs.org/) and [Docker Desktop](https://www.docker.com/products/docker-desktop/)
 
-### Option A: One command (recommended)
+**Choose your path:**
+
+<details open>
+<summary><b>👤 I'm a regular user</b> — I just want my AI agent working</summary>
+
+<br>
+
+### One command installation (recommended)
 
 ```bash
 npx create-orbis my-agent
 ```
 
-The interactive wizard handles everything:
+The interactive wizard handles everything in simple language:
 1. **Prerequisites check** — verifies Node.js, Git, Docker
 2. **Deployment** — local machine or VPS
-3. **LLM provider** — Anthropic, OpenAI, Ollama, or Groq
-4. **Channels** — Web, Voice, WhatsApp, Discord, Slack, Telegram
+3. **LLM provider** — Anthropic (Claude), OpenAI (GPT-4), Ollama (free, local), or Groq (ultra-fast)
+4. **Channels** — Web UI, Voice, WhatsApp, Discord, Slack, Telegram
 5. **Cognition** — enable thinking, reflection, knowledge graphs, planning
-6. **Database** — Docker (automatic) or external PostgreSQL
-7. **Owner account** — email + password (single-tenant, one owner per instance)
-8. **Agent personalization** — name, tone, language, custom instructions
+6. **Database** — automatic PostgreSQL setup via Docker
+7. **Your account** — email + password (you'll be the owner of this instance)
+8. **Agent personality** — name, tone, language, custom instructions
 
 After setup:
 ```bash
@@ -174,63 +181,118 @@ cd my-agent
 npm run dev
 ```
 
-Open **http://localhost:3002**, log in, and start chatting with your agent.
-
-### Option B: Clone and setup
-
-**One command setup** — handles everything automatically:
-
-```bash
-git clone https://github.com/orbis-agent/orbis.git
-cd orbis && npm run onboard
-```
-
-The onboarding script automatically:
-- ✅ Starts PostgreSQL database (Docker) if not running
-- ✅ Creates your owner account with secure password
-- ✅ Configures agent personalization (name, tone, language)
-- ✅ Provides next steps to start using Orbis
-
-After onboarding, start Orbis:
-```bash
-npm run dev
-```
-
-Open **http://localhost:3002** and log in with your credentials.
+Open **http://localhost:3002**, log in with your credentials, and start chatting with your agent.
 
 ---
 
-## Alternative Setup Methods
+**That's it!** The wizard handles all the technical complexity for you.
 
-| Method | Command | Best For |
-|--------|---------|----------|
-| **Automatic Onboarding** (recommended) | `npm run onboard` | One command — starts DB, creates account, zero config |
-| **Interactive Setup** | `bash setup.sh` | Full customization with wizard (channels, cognition, email) |
-| **Quick Setup** | `bash setup.sh --quick` | Fast setup — defaults + just asks for API key |
-| **Docker-only** | `bash setup.sh --docker` | Production deployment, no local Node.js needed |
-| **Full Docker** | `docker compose up -d --build` | When `.env` is already configured |
+</details>
 
-### Manual Development Setup
+<details>
+<summary><b>👨‍💻 I'm a developer</b> — I want to customize/contribute</summary>
 
-If you prefer setting things up step by step:
+<br>
+
+Choose your level of control:
+
+### Level 1: Quick Start (fastest)
+
+**Best for:** Getting started fast, trying Orbis, contributing code
 
 ```bash
-# 1. Install dependencies
+git clone https://github.com/orbis-agent/orbis.git
+cd orbis
 npm install
-
-# 2. Configure environment
-cp .env.example .env
-# Edit .env with your API keys and preferences
-
-# 3. Start database
-npm run db:up
-
-# 4. Build all packages
-npm run build
-
-# 5. Start development servers
+npm run onboard
 npm run dev
 ```
+
+- ✅ Uses sensible defaults
+- ✅ Minimal configuration (just creates your account)
+- ✅ PostgreSQL database auto-starts via Docker
+- ✅ Ready to code in 2 minutes
+
+Open **http://localhost:3002** and log in.
+
+---
+
+### Level 2: Full Control (customizable)
+
+**Best for:** Customizing channels, cognition layers, email integration
+
+```bash
+git clone https://github.com/orbis-agent/orbis.git
+cd orbis
+bash setup.sh
+```
+
+The interactive wizard gives you full control over:
+- LLM provider (Anthropic, OpenAI, Ollama, Groq)
+- Channels (enable/disable Web, Voice, WhatsApp, Discord, Slack, Telegram)
+- Cognition layers (thinking, reflection, evaluation, knowledge graphs, planning, meta-cognition, proactivity)
+- Email integration (Gmail, Outlook, Yahoo, iCloud, Zoho, custom SMTP)
+- Agent personality (name, tone, language, custom instructions)
+
+After setup:
+```bash
+npm run dev
+```
+
+Open **http://localhost:3002** and log in.
+
+---
+
+### Level 3: Manual Setup (complete control)
+
+**Best for:** Advanced customization, production deployment, understanding internals
+
+```bash
+# 1. Clone repository
+git clone https://github.com/orbis-agent/orbis.git
+cd orbis
+
+# 2. Install dependencies
+npm install
+
+# 3. Configure environment
+cp .env.example .env
+# Edit .env with your API keys and preferences
+# See "Configuration Reference" section below for all options
+
+# 4. Start PostgreSQL database
+npm run db:up
+
+# 5. Build all packages
+npm run build
+
+# 6. Create your account
+npm run onboard
+
+# 7. Start development servers
+npm run dev
+```
+
+Open **http://localhost:3002** and log in.
+
+---
+
+### Quick Commands Reference
+
+| Command | What it does |
+|---------|--------------|
+| `npm run dev` | Start all services (core, web, voice) |
+| `npm run core` | Start only the agent brain |
+| `npm run web` | Start only the web UI (http://localhost:3002) |
+| `npm run voice` | Start only the voice pipeline |
+| `npm run onboard` | Create/reset your account |
+| `npm run doctor` | Check system health and diagnose issues |
+| `npm run db:up` | Start PostgreSQL database (Docker) |
+| `npm run build` | Build all packages |
+| `docker compose up -d` | Start all services via Docker (if .env is configured) |
+| `docker compose logs -f core` | View agent logs |
+
+</details>
 
 ---
 
