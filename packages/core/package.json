@@ -28,10 +28,7 @@
     "pdf-parse": "^2.4.5",
     "pg": "^8.13.0",
     "ws": "^8.18.0",
-    "zod": "^3.23.0",
-    "@pga/core": "^0.1.0",
-    "@pga/adapters-llm-anthropic": "^0.1.0",
-    "@pga/adapters-storage-postgres": "^0.1.0"
+    "zod": "^3.23.0"
   },
   "devDependencies": {
     "@types/cookie-parser": "^1.4.0",

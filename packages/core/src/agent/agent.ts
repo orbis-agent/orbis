@@ -38,11 +38,6 @@ import { DecisionLedger } from "../ledger/decision-ledger.js";
 import type { MCPClientManager } from "../mcp/client-manager.js";
 import { createHash } from "crypto";
 
-// PGA Platform — Genomic Self-Evolving Prompts (Luis Alfredo Velasquez Duran, 2025)
-import { PGA, type GenomeInstance } from "@pga/core";
-import { ClaudeAdapter } from "@pga/adapters-llm-anthropic";
-import { PostgresAdapter } from "@pga/adapters-storage-postgres";
-
 const agentLog = logger.child({ module: "agent" });
 
 const MAX_ITERATIONS = 25;
@@ -208,9 +203,6 @@ export class OrbisAgent {
     private desktopTrackers = new Map<string, DesktopActionTracker>();
     /** MCP client manager (optional) — used to filter MCP tools by user */
     private mcpManager?: MCPClientManager;
-    /** PGA Platform — Genomic Self-Evolving Prompts */
-    private pga?: PGA;
-    private genomeInstance?: GenomeInstance;
 
     constructor(
         private provider: LLMProvider,
@@ -239,19 +231,6 @@ export class OrbisAgent {
         // Decision ledger (optional — enabled by default, disabled via DECISION_LEDGER_ENABLED=false)
         this.ledger = ledger;
 
-        // PGA Platform — Genomic Self-Evolving Prompts (enabled via PGA_V2_ENABLED)
-        if (process.env.PGA_V2_ENABLED === "true") {
-            this.pga = new PGA({
-                llm: new ClaudeAdapter({
-                    apiKey: process.env.ANTHROPIC_API_KEY!,
-                }),
-                storage: new PostgresAdapter({
-                    connectionString: process.env.DATABASE_URL!,
-                }),
-            });
-            agentLog.info("🧬 PGA Platform activated (v2.0 - Luis Alfredo Velasquez Duran, 2025)");
-        }
-
         // Composer
         this.promptComposer = new PromptComposer(undefined, undefined);
     }
@@ -270,35 +249,6 @@ export class OrbisAgent {
      */
     clearApprovalHandler(): void {
         this.security.onApprovalRequired(async () => false);
-    }
-
-    /**
-     * Initialize PGA Platform genome for a user.
-     * Call this after agent construction to set up the genome instance.
-     */
-    async initializeGenome(userId: string): Promise<void> {
-        if (!this.pga) return;
-
-        await this.pga.initialize();
-
-        // Load or create genome for this user
-        const genomes = await this.pga.listGenomes();
-        const existingGenome = genomes.find((g: any) => g.metadata?.userId === userId);
-
-        if (existingGenome) {
-            const loaded = await this.pga.loadGenome(existingGenome.id);
-            if (loaded) {
-                this.genomeInstance = loaded;
-                agentLog.info({ userId, genomeId: existingGenome.id }, "🧬 PGA genome loaded");
-            }
-        }
-
-        if (!this.genomeInstance) {
-            this.genomeInstance = await this.pga.createGenome({
-                name: `orbis-${userId}`,
-            });
-            agentLog.info({ userId, genomeId: this.genomeInstance.id }, "🧬 PGA genome created");
-        }
     }
 
     /** Set the MCP client manager for per-user tool filtering */
