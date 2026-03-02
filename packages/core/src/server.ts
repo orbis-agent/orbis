@@ -43,10 +43,7 @@ import { ExecutionProofEngine } from "./security/execution-proofs.js";
 import { createProofsRouter } from "./routes/proofs.js";
 import { createAgentProtocolRouter } from "./routes/agent-protocol.js";
 import { ContextSentinel } from "./sentinel/context-sentinel.js";
-import { createGenomeRouter } from "./routes/genome.js";
 import { createLedgerRouter } from "./routes/ledger.js";
-import { ABTestingEngine } from "./genome/ab-testing.js";
-import { GeneSplicer } from "./genome/gene-splicer.js";
 import { DecisionLedger } from "./ledger/decision-ledger.js";
 import { AdaptiveSecurityGate } from "./security/adaptive-gate.js";
 import { SecurityGate } from "./security/gate.js";
@@ -61,8 +58,6 @@ import { MultiAgentOrchestrator } from "./agent/multi-agent.js";
 import { createMultiAgentRouter } from "./routes/multi-agent.js";
 import { MCPClientManager } from "./mcp/client-manager.js";
 import { createMcpRouter } from "./routes/mcp.js";
-import { PGASeedLoader } from "./genome/seed-loader.js";
-import { createPGARouter } from "./routes/pga.js";
 
 const REFRESH_TOKEN_COOKIE = "orbis_rt";
 const REFRESH_TOKEN_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -274,18 +269,6 @@ export async function createServer() {
     const configStore = new ConfigStore(db);
     await configStore.initialize();
 
-    // ─── PGA Seed Loading (if enabled) ──────────────────
-    if (process.env.PGA_ENABLED === "true") {
-        const seedLoader = new PGASeedLoader(db);
-        const seedsLoaded = await seedLoader.areSeedsLoaded();
-        if (!seedsLoaded) {
-            log.info("🧬 PGA: Loading initial seed prompts...");
-            await seedLoader.loadSeeds();
-        } else {
-            log.info("🧬 PGA: Seed prompts already loaded");
-        }
-    }
-
     // Initialize components — use rotator if fallback providers configured
     const hasFallbacks = !!process.env.LLM_FALLBACK_PROVIDERS;
     const provider = hasFallbacks
@@ -418,27 +401,6 @@ export async function createServer() {
         log.info("Agent-to-Agent protocol enabled");
     }
 
-    // ─── Genome REST API (optional) ────────────────────
-    const genome = agent.getGenome();
-    const genomeMutator = agent.getGenomeMutator();
-    if (genome && genomeMutator) {
-        const abTesting = new ABTestingEngine(db, genome);
-        const splicer = new GeneSplicer(provider, genome);
-        genome.setABTesting(abTesting);
-        splicer.setABTesting(abTesting);
-        genomeMutator.setSplicer(splicer);
-        const genomeRouter = createGenomeRouter(genome, genomeMutator, splicer, abTesting, db);
-        app.use("/api/genome", requireAuth, genomeRouter);
-        log.info("Genome evolution API enabled");
-    }
-
-    // ─── PGA Routes (optional) ─────────────────────────
-    if (agent.getPGAGenome()) {
-        const pgaRouter = createPGARouter(agent);
-        app.use("/api/pga", requireAuth, pgaRouter);
-        log.info("🧬 PGA API enabled (Luis Alfredo Velasquez Duran, 2025)");
-    }
-
     // ─── Context Sentinel (optional) ───────────────────
     let sentinel: ContextSentinel | undefined;
     if (process.env.SENTINEL_ENABLED === "true") {
@@ -516,28 +478,6 @@ export async function createServer() {
             logger.warn({ err }, "MetaCognition scheduler failed");
         }
     }, 24 * 60 * 60_000); // Every 24 hours
-
-    // ─── PGA Mutation Scheduler (daily per user) ─────
-    if (agent.getPGAGenome()) {
-        setInterval(async () => {
-            try {
-                const users = await db.query(
-                    `SELECT DISTINCT user_id FROM introspection_log
-                     WHERE created_at > NOW() - INTERVAL '7 days' LIMIT 50`,
-                );
-                let totalMutations = 0;
-                for (const row of users.rows) {
-                    const results = await agent.runPGAMutationCycle(row.user_id);
-                    totalMutations += results.length;
-                }
-                if (totalMutations > 0) {
-                    log.info({ userCount: users.rows.length, mutations: totalMutations }, "🧬 PGA mutation cycle completed");
-                }
-            } catch (err) {
-                logger.warn({ err }, "PGA mutation scheduler failed");
-            }
-        }, 24 * 60 * 60_000); // Every 24 hours
-    }
 
     // ─── WorkspaceLearning Scheduler (weekly) ────────
     setInterval(async () => {

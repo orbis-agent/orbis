@@ -9,7 +9,10 @@ import { readFileSync, existsSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { listSkills } from "../skills/loader.js";
-import type { PromptGenome, ActiveAlleles, GenomeSelectionContext } from "../genome/prompt-genome.js";
+
+// ActiveAlleles: tracks which prompt variant was used for each module
+export type ActiveAlleles = Map<string, string>;
+export type GenomeSelectionContext = { model?: string; taskType?: string; userId?: string };
 
 // ─── Types ─────────────────────────────────────────────
 
@@ -44,11 +47,10 @@ const DEFAULT_MODULES_DIR = join(__dirname, "modules");
 export class PromptComposer {
     private modulesDir: string;
     private moduleCache = new Map<string, string>();
-    private genome?: PromptGenome;
 
-    constructor(modulesDir?: string, genome?: PromptGenome) {
+    constructor(modulesDir?: string, _genome?: unknown) {
         this.modulesDir = modulesDir || DEFAULT_MODULES_DIR;
-        this.genome = genome;
+        // genome parameter kept for backwards compatibility but no longer used
     }
 
     /** Build the full system prompt from modules + dynamic context.
@@ -141,28 +143,10 @@ export class PromptComposer {
     }
 
     /**
-     * Load a module with genome support: genome first, file fallback.
-     * Tracks which allele was selected in activeAlleles.
+     * Load a module from file.
+     * Tracks which variant was used in activeAlleles (always "default" now).
      */
-    private async loadModuleWithGenome(name: string, activeAlleles: ActiveAlleles, context?: GenomeSelectionContext): Promise<string> {
-        if (this.genome?.isEnabled()) {
-            try {
-                const allele = await this.genome.selectAllele(name, context);
-                if (allele) {
-                    activeAlleles.set(name, allele.variant);
-                    return allele.content;
-                }
-            } catch { /* fall through to file */ }
-
-            // Register the default allele from file (seeds the genome)
-            const fileContent = this.loadModule(name);
-            if (fileContent) {
-                this.genome.registerDefault(name, fileContent).catch(() => {});
-            }
-            activeAlleles.set(name, "default");
-            return fileContent;
-        }
-
+    private async loadModuleWithGenome(name: string, activeAlleles: ActiveAlleles, _context?: GenomeSelectionContext): Promise<string> {
         activeAlleles.set(name, "default");
         return this.loadModule(name);
     }

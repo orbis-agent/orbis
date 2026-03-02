@@ -16,7 +16,6 @@ const InvoicesPage = lazy(() => import("../pages/InvoicesPage.js").then(m => ({ 
 const DealsPage = lazy(() => import("../pages/DealsPage.js").then(m => ({ default: m.DealsPage })));
 const SettingsPage = lazy(() => import("../pages/SettingsPage.js").then(m => ({ default: m.SettingsPage })));
 const HelpPage = lazy(() => import("../pages/HelpPage.js").then(m => ({ default: m.HelpPage })));
-const GenomePage = lazy(() => import("../pages/GenomePage.js").then(m => ({ default: m.GenomePage })));
 const LedgerPage = lazy(() => import("../pages/LedgerPage.js").then(m => ({ default: m.LedgerPage })));
 const AdminPage = lazy(() => import("../pages/AdminPage.js").then(m => ({ default: m.AdminPage })));
 
@@ -92,7 +91,6 @@ export function App() {
                     {view === "calendar" && <CalendarPage />}
                     {view === "invoices" && <InvoicesPage />}
                     {view === "deals" && <DealsPage />}
-                    {view === "genome" && <GenomePage />}
                     {view === "ledger" && <LedgerPage />}
                     {view === "admin" && <AdminPage />}
                     {view === "settings" && <SettingsPage />}

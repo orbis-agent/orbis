@@ -33,15 +33,15 @@ import { loadCognitionConfig, parseThinking, ReflectionEngine, SelfEvaluator, Kn
 import type { ToolCallRecord } from "../cognition/index.js";
 import { logger } from "../logger.js";
 import { eventBus } from "../events/event-bus.js";
-import { PromptGenome } from "../genome/prompt-genome.js";
-import { GenomeMutator } from "../genome/genome-mutator.js";
-import { LayeredGenome } from "../genome/layered-genome.js";
-import { DNAFingerprinter } from "../genome/dna-fingerprinter.js";
-import { MutationOrchestrator } from "../genome/mutation-orchestrator.js";
 import { ExecutionProofEngine } from "../security/execution-proofs.js";
 import { DecisionLedger } from "../ledger/decision-ledger.js";
 import type { MCPClientManager } from "../mcp/client-manager.js";
 import { createHash } from "crypto";
+
+// PGA Platform — Genomic Self-Evolving Prompts (Luis Alfredo Velasquez Duran, 2025)
+import { PGA, type GenomeInstance } from "@pga/core";
+import { ClaudeAdapter } from "@pga/adapters-llm-anthropic";
+import { PostgresAdapter } from "@pga/adapters-storage-postgres";
 
 const agentLog = logger.child({ module: "agent" });
 
@@ -202,18 +202,15 @@ export class OrbisAgent {
     private workspaceLearning: WorkspaceLearning;
     private autoSkillDetector: AutoSkillDetector;
     private toolNeedDetector: ToolNeedDetector;
-    private genome?: PromptGenome;
-    private genomeMutator?: GenomeMutator;
-    // PGA — Genomic Self-Evolving Prompts (Luis Alfredo Velasquez Duran, 2025)
-    private pgaGenome?: LayeredGenome;
-    private dnaFingerprinter?: DNAFingerprinter;
-    private mutationOrchestrator?: MutationOrchestrator;
     private proofEngine?: ExecutionProofEngine;
     private ledger?: DecisionLedger;
     /** Per-session desktop action tracking for visual verification guard */
     private desktopTrackers = new Map<string, DesktopActionTracker>();
     /** MCP client manager (optional) — used to filter MCP tools by user */
     private mcpManager?: MCPClientManager;
+    /** PGA Platform — Genomic Self-Evolving Prompts */
+    private pga?: PGA;
+    private genomeInstance?: GenomeInstance;
 
     constructor(
         private provider: LLMProvider,
@@ -242,25 +239,21 @@ export class OrbisAgent {
         // Decision ledger (optional — enabled by default, disabled via DECISION_LEDGER_ENABLED=false)
         this.ledger = ledger;
 
-        // Prompt Genome (optional — enabled via GENOME_ENABLED)
-        if (process.env.GENOME_ENABLED === "true") {
-            this.genome = new PromptGenome(db, { enabled: true });
-            this.genomeMutator = new GenomeMutator(provider, this.genome);
-            this.metaCognition.setGenomeMutator(this.genomeMutator);
+        // PGA Platform — Genomic Self-Evolving Prompts (enabled via PGA_V2_ENABLED)
+        if (process.env.PGA_V2_ENABLED === "true") {
+            this.pga = new PGA({
+                llm: new ClaudeAdapter({
+                    apiKey: process.env.ANTHROPIC_API_KEY!,
+                }),
+                storage: new PostgresAdapter({
+                    connectionString: process.env.DATABASE_URL!,
+                }),
+            });
+            agentLog.info("🧬 PGA Platform activated (v2.0 - Luis Alfredo Velasquez Duran, 2025)");
         }
 
-        // PGA — Genomic Self-Evolving Prompts (enabled via PGA_ENABLED)
-        if (process.env.PGA_ENABLED === "true") {
-            // Need to create a default PromptGenome for backwards compatibility
-            const defaultGenome = new PromptGenome(db, { enabled: false });
-            this.pgaGenome = new LayeredGenome(db, defaultGenome);
-            this.dnaFingerprinter = new DNAFingerprinter(db);
-            this.mutationOrchestrator = new MutationOrchestrator(db, provider);
-            console.log("[PGA] 🧬 Genomic Self-Evolving Prompts activated (Luis Alfredo Velasquez Duran, 2025)");
-        }
-
-        // Composer (with optional genome or PGA)
-        this.promptComposer = new PromptComposer(undefined, this.genome);
+        // Composer
+        this.promptComposer = new PromptComposer(undefined, undefined);
     }
 
     /**
@@ -277,6 +270,35 @@ export class OrbisAgent {
      */
     clearApprovalHandler(): void {
         this.security.onApprovalRequired(async () => false);
+    }
+
+    /**
+     * Initialize PGA Platform genome for a user.
+     * Call this after agent construction to set up the genome instance.
+     */
+    async initializeGenome(userId: string): Promise<void> {
+        if (!this.pga) return;
+
+        await this.pga.initialize();
+
+        // Load or create genome for this user
+        const genomes = await this.pga.listGenomes();
+        const existingGenome = genomes.find((g: any) => g.metadata?.userId === userId);
+
+        if (existingGenome) {
+            const loaded = await this.pga.loadGenome(existingGenome.id);
+            if (loaded) {
+                this.genomeInstance = loaded;
+                agentLog.info({ userId, genomeId: existingGenome.id }, "🧬 PGA genome loaded");
+            }
+        }
+
+        if (!this.genomeInstance) {
+            this.genomeInstance = await this.pga.createGenome({
+                name: `orbis-${userId}`,
+            });
+            agentLog.info({ userId, genomeId: this.genomeInstance.id }, "🧬 PGA genome created");
+        }
     }
 
     /** Set the MCP client manager for per-user tool filtering */
@@ -304,43 +326,9 @@ export class OrbisAgent {
         return this.proofEngine;
     }
 
-    /** Get the PromptGenome instance (for genome API route) */
-    getGenome() {
-        return this.genome;
-    }
-
-    /** Get the GenomeMutator instance (for genome API route) */
-    getGenomeMutator() {
-        return this.genomeMutator;
-    }
-
     /** Get the DecisionLedger instance (for ledger API route) */
     getLedger() {
         return this.ledger;
-    }
-
-    /** Get the PGA LayeredGenome instance */
-    getPGAGenome() {
-        return this.pgaGenome;
-    }
-
-    /** Get the DNAFingerprinter instance */
-    getDNAFingerprinter() {
-        return this.dnaFingerprinter;
-    }
-
-    /** Get the MutationOrchestrator instance */
-    getMutationOrchestrator() {
-        return this.mutationOrchestrator;
-    }
-
-    /** Run PGA mutation cycle (called by scheduler) */
-    async runPGAMutationCycle(userId?: string) {
-        if (!this.mutationOrchestrator) {
-            agentLog.warn("PGA not enabled — cannot run mutation cycle");
-            return [];
-        }
-        return this.mutationOrchestrator.runMutationCycle(userId);
     }
 
     /**
@@ -537,7 +525,7 @@ export class OrbisAgent {
             workspaceContext,
             learnedBehaviors,
             visionEnabled: !!visionFrame,
-            genomeContext: this.genome ? { model: this.provider.model, userId } : undefined,
+            genomeContext: undefined,
         });
 
         // Decision Ledger: record policy (genome alleles, skills, prompt hash)
@@ -668,18 +656,6 @@ export class OrbisAgent {
                         this.ledger.updateEvaluationScore(ledgerId, result.score, result.taskType);
                     }
 
-                    // Genome performance recording — update prompt fitness with context
-                    if (this.genome && activeAlleles.size > 0) {
-                        const genomeCtx = {
-                            model: this.provider.model,
-                            taskType: result.taskType,
-                            userId,
-                        };
-                        for (const [gene, variant] of activeAlleles) {
-                            this.genome.recordPerformance(gene, variant, result.score, genomeCtx).catch(() => {});
-                        }
-                    }
-
                     // Trigger mini metacognition every 10 evaluations
                     try {
                         const evalCount = await this.db.query(
@@ -744,30 +720,6 @@ export class OrbisAgent {
                 allToolCalls, toolNames,
             ).catch((err) => {
                 agentLog.debug({ sessionId, err }, "Tool need detection failed");
-            });
-        }
-
-        // Fire-and-forget: PGA DNA Profiling — update user cognitive profile
-        if (this.dnaFingerprinter && allToolCalls.length > 0) {
-            evaluator.evaluate(
-                sessionId, userId, userMessage, finalResponse, allToolCalls,
-            ).then(async (result) => {
-                if (result && this.dnaFingerprinter) {
-                    this.dnaFingerprinter.updateDNA(userId, {
-                        userId,
-                        userMessage,
-                        assistantResponse: finalResponse,
-                        toolCalls: allToolCalls,
-                        score: result.score,
-                        userSatisfied: result.score >= 0.7,
-                        taskType: result.taskType,
-                        timestamp: new Date(),
-                    }).catch((err) => {
-                        agentLog.debug({ userId, err }, "PGA DNA profiling failed");
-                    });
-                }
-            }).catch((err) => {
-                agentLog.debug({ userId, err }, "PGA DNA profiling evaluation failed");
             });
         }
 
